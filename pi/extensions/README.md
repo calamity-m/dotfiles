@@ -13,6 +13,7 @@ these extensions available in every project. Run `/reload` after changes.
   `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, then `CLAUDE.MD`. Files load outermost
   first, without duplicates. Like Pi's native context, this is not gated by
   project trust—only use instruction files you trust.
+- [`workflow/`](workflow/README.md): `/wf` runs personal TypeScript DAGs in isolated Pi sessions, with explicit handoffs, approval gates and durable resume. Definitions live in `pi/workflows/`.
 - `autoformatter/`: runs a formatter after successful `write` and `edit` calls.
   Formatter failures are reported without failing the edit. Bash changes do not
   trigger formatting.

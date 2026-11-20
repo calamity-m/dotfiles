@@ -1,0 +1,287 @@
+import { mkdirSync, readFileSync, closeSync } from "node:fs";
+import { join } from "node:path";
+import {
+  atomic,
+  identity,
+  lock,
+  loadState,
+  recover,
+  output,
+  save,
+} from "./state.ts";
+import { hash, check } from "./definitions.ts";
+import type { State, Resolved } from "./types.ts";
+
+export type Job = {
+  dir: string;
+  cwd: string;
+  node: Resolved;
+  prompt: string;
+  signal: AbortSignal;
+  lockFd: number;
+  started: (pid: number) => void;
+};
+export type Ports = {
+  execute: (job: Job) => Promise<string>;
+  approve?: (
+    nodes: Resolved[],
+    s: State,
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
+  notify?: (s: State, error?: string) => void;
+};
+export class Runner {
+  dir: string;
+  ports: Ports;
+  fd: number;
+  s: State;
+  done: Promise<void>;
+  finish!: () => void;
+  active = new Map<string, AbortController>();
+  dialog?: AbortController;
+  closed = false;
+  fatal?: string;
+  constructor(dir: string, ports: Ports) {
+    this.dir = dir;
+    this.ports = ports;
+    this.fd = lock(dir);
+    try {
+      this.s = loadState(dir);
+      recover(dir, this.s);
+    } catch (e) {
+      closeSync(this.fd);
+      throw e;
+    }
+    this.done = new Promise((r) => (this.finish = r));
+  }
+  checkpoint() {
+    save(this.dir, this.s);
+    this.notify();
+  }
+  notify(error?: string) {
+    // A closing UI must not strand the lock or prevent worker cleanup.
+    try {
+      this.ports.notify?.(this.s, error);
+    } catch {
+      /* state remains authoritative */
+    }
+  }
+  close() {
+    if (!this.closed) {
+      this.closed = true;
+      closeSync(this.fd);
+      this.finish();
+    }
+  }
+  start(retry?: string) {
+    try {
+      check(
+        !["succeeded", "cancelled"].includes(this.s.status),
+        "Run is terminal",
+      );
+      if (retry) {
+        const n = this.s.nodes[retry];
+        check(
+          n && ["failed", "interrupted"].includes(n.status),
+          "Retry requires failed/interrupted node",
+        );
+        n.status = "pending";
+      }
+      this.s.status = "active";
+      this.checkpoint();
+      this.tick();
+    } catch (e) {
+      this.close();
+      throw e;
+    }
+  }
+  stop(mode: "paused" | "cancelled", terminate = false) {
+    if (this.closed) return;
+    if (this.s.status === "cancelled") mode = "cancelled";
+    this.s.status = mode;
+    this.dialog?.abort();
+    this.dialog = undefined;
+    if (terminate || mode === "cancelled")
+      for (const c of this.active.values()) c.abort();
+    if (mode === "cancelled")
+      for (const n of Object.values(this.s.nodes))
+        if (
+          !["succeeded", "failed", "interrupted", "running"].includes(n.status)
+        )
+          n.status = "cancelled";
+    this.persist();
+    this.tick();
+  }
+  persist() {
+    try {
+      this.checkpoint();
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+  fail(e: unknown) {
+    this.fatal = String(e);
+    this.notify(this.fatal);
+    this.dialog?.abort();
+    for (const c of this.active.values()) c.abort();
+  }
+  tick() {
+    if (this.closed) return;
+    try {
+      this.schedule();
+    } catch (e) {
+      this.fail(e);
+      if (!this.active.size) this.close();
+    }
+  }
+  schedule() {
+    const s = this.s;
+    if (
+      !this.fatal &&
+      s.status === "paused" &&
+      Object.values(s.nodes).every((n) => n.status === "succeeded")
+    ) {
+      s.status = "succeeded";
+      this.checkpoint();
+    }
+    if (s.status !== "active" || this.fatal) {
+      if (!this.active.size) this.close();
+      return;
+    }
+    const ready = s.graph.nodes.filter(
+      (n) =>
+        ["pending", "approved", "awaiting-approval"].includes(
+          s.nodes[n.id].status,
+        ) && n.dependsOn.every((id) => s.nodes[id].status === "succeeded"),
+    );
+    const gated = ready.filter(
+      (n) =>
+        s.nodes[n.id].status !== "approved" &&
+        (s.approveEach || n.approval === "manual"),
+    );
+    for (const n of ready) {
+      if (this.active.size >= s.graph.maxConcurrency) break;
+      if (!gated.includes(n)) this.launch(n);
+    }
+    if (gated.length && !this.dialog) {
+      for (const n of gated) {
+        const r = s.nodes[n.id];
+        if (r.status === "pending")
+          r.attempts.push({ number: r.attempts.length + 1 });
+        r.status = "awaiting-approval";
+      }
+      this.checkpoint();
+      if (!this.ports.approve) {
+        this.stop("paused");
+        return;
+      }
+      const dialog = (this.dialog = new AbortController());
+      Promise.resolve()
+        .then(() =>
+          dialog.signal.aborted
+            ? undefined
+            : this.ports.approve!(gated, s, dialog.signal),
+        )
+        .catch(() => undefined)
+        .then((answer) => {
+          if (dialog.signal.aborted || this.closed || this.fatal) return;
+          this.dialog = undefined;
+          for (const n of gated)
+            s.nodes[n.id].attempts.at(-1)!.decision =
+              answer === "approve"
+                ? "approve"
+                : answer === "cancel"
+                  ? "cancel"
+                  : "pause";
+          if (answer !== "approve") {
+            this.stop(answer === "cancel" ? "cancelled" : "paused");
+            return;
+          }
+          for (const n of gated) {
+            const r = s.nodes[n.id];
+            r.status = "approved";
+            r.attempts.at(-1)!.approved = true;
+          }
+          this.persist();
+          this.tick();
+        });
+    }
+    if (!ready.length && !this.active.size && !this.dialog) {
+      s.status = Object.values(s.nodes).every((r) => r.status === "succeeded")
+        ? "succeeded"
+        : "blocked";
+      this.checkpoint();
+      this.close();
+    }
+  }
+  launch(n: Resolved) {
+    const s = this.s,
+      r = s.nodes[n.id];
+    if (r.status !== "approved")
+      r.attempts.push({ number: r.attempts.length + 1 });
+    const a = r.attempts.at(-1)!,
+      rel = join(n.id, `attempt-${a.number}`),
+      dir = join(this.dir, rel);
+    r.status = "running";
+    this.checkpoint();
+    const c = new AbortController();
+    this.active.set(n.id, c);
+    Promise.resolve()
+      .then(async () => {
+        c.signal.throwIfAborted();
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        if (n.skillFile)
+          check(
+            hash(readFileSync(n.skillFile)) === n.skillHash,
+            `Skill changed: ${n.skillFile}; start a new run`,
+          );
+        const instruction =
+          "prompt" in n.instruction
+            ? `# Instruction\n${n.instruction.prompt}`
+            : `/skill:${n.instruction.skill} `;
+        const prompt = [
+          instruction,
+          `# Original task\n${s.task}`,
+          ...n.dependsOn.map(
+            (id) => `# Dependency: ${id}\n${output(this.dir, s, id)}`,
+          ),
+        ].join("\n\n");
+        check(
+          Buffer.byteLength(prompt) <= 1024 * 1024,
+          "Input exceeds 1 MiB; reduce task or dependency outputs",
+        );
+        atomic(join(dir, "input.md"), prompt);
+        const result = await this.ports.execute({
+          dir,
+          cwd: s.cwd,
+          node: n,
+          prompt,
+          signal: c.signal,
+          lockFd: this.fd,
+          started: (pid) => {
+            a.worker = identity(pid);
+            this.checkpoint();
+          },
+        });
+        c.signal.throwIfAborted();
+        check(result.trim(), "Empty final text");
+        atomic(join(dir, "output.md"), result);
+        a.outputHash = hash(result);
+        r.output = join(rel, "output.md");
+        r.status = "succeeded";
+      })
+      .catch((e) => {
+        r.status = c.signal.aborted
+          ? s.status === "cancelled"
+            ? "cancelled"
+            : "interrupted"
+          : "failed";
+        a.error = String(e).slice(-4096);
+      })
+      .finally(() => {
+        this.active.delete(n.id);
+        this.persist();
+        this.tick();
+      });
+  }
+}
