@@ -1,0 +1,17 @@
+{
+  "syncClaudeAiSkills": false,
+  "enabledPlugins": {
+    "rust-analyzer-lsp@claude-plugins-official": true
+  },
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "xhigh"
+    }
+  },
+  "theme": "dark",
+  "model": "sonnet",
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  }
+}
