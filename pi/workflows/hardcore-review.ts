@@ -2,6 +2,7 @@ import type { WorkflowDefinition } from "../extensions/workflow/types.ts";
 export default {
   name: "hardcore-review",
   description: "Review a change and report confirmed findings in order of impact.",
+  maxConcurrency: 4,
   nodes: [
     {
       id: "contextualize",
@@ -47,12 +48,18 @@ Give the next reviewers a short Markdown handoff: what changed, commands run and
       instruction: { skill: "code-review" },
     },
     {
+      id: "test-review",
+      dependsOn: ["precursor-review"],
+      approval: "manual",
+      instruction: { skill: "test-review" },
+    },
+    {
       id: "vet",
-      dependsOn: ["bug-hunt", "security-review", "code-review"],
+      dependsOn: ["bug-hunt", "security-review", "code-review", "test-review"],
       instruction: {
-        prompt: `Judge the findings from bug-hunt, security-review, and code-review against the original task and the actual diff. Vet the submitted claims; do not start another review or edit files. Group duplicates by underlying issue and keep their source reviewer names. Agreement between reviewers is not evidence.
+        prompt: `Judge the findings from the four reviewers against the original task and the actual diff. Vet the submitted claims; do not start another review or edit files. Group duplicates by underlying issue and keep their source reviewer names. Agreement between reviewers is not evidence.
 
-For each distinct claim, inspect the cited code and enough surrounding context to decide it. Look for evidence that would overturn it: a guard on the caller's path, a default that differs from the one assumed, or a test that covers the exact case. For behavior claims, verify that the stated condition can occur and leads to the claimed consequence. For design, documentation, or complexity claims, verify the specific mismatch or maintenance cost. Use repository evidence; do not build exploits or probe live services.
+For each distinct claim, inspect the cited code and enough surrounding context to decide it. Look for evidence that would overturn it: a guard on the caller's path, a default that differs from the one assumed, or a test that covers the exact case. For behavior claims, verify that the stated condition can occur and leads to the claimed consequence. For design, documentation, or complexity claims, verify the specific mismatch or maintenance cost. For test coverage claims, check whether existing tests actually exercise the cited path and assert the expected result. A confirmed gap is not by itself a defect in the implementation. Use repository evidence; do not build exploits or probe live services.
 
 Return two Markdown sections for report-compilation:
 - Confirmed findings: strongest impact first. For each, name the source reviewer(s), cite a file and line or symbol, and explain the evidence and consequence. Narrow overstated claims to what the evidence supports. If none survive, write “No confirmed findings.”
@@ -66,7 +73,7 @@ Return two Markdown sections for report-compilation:
       instruction: {
         prompt: `Write a short Markdown review report for the person who requested the review. Use the original task for context and vet's confirmed findings as your only source of conclusions. Do not start another review.
 
-Lead with the bottom line in one or two sentences: what was reviewed and the most important confirmed consequence. Then give each confirmed finding once, highest impact first. Use a short descriptive heading or bold bullet, explain when the issue occurs and why it matters in plain language, and include vet's file and line or symbol so the reader can find it. Include a next step only if the vetted evidence supports it.
+Lead with the bottom line in one or two sentences: what was reviewed and the most important confirmed consequence. Then give each confirmed finding once, highest impact first. Use a short descriptive heading or bold bullet, explain when the issue occurs and why it matters in plain language, and include vet's file and line or symbol so the reader can find it. Label missing test coverage as a coverage gap and explain what regression it could miss. Include a next step only if the vetted evidence supports it.
 
 Leave rejected and unverified claims out of the report. If vet confirmed nothing, say “No confirmed findings” for the reviewed scope and stop; do not imply the change is bug-free or approved. Return the report itself, without process commentary.`,
       },

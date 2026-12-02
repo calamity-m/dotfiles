@@ -1,6 +1,6 @@
 # Local workflows (`/wf`)
 
-Apply the dotfiles with `mise dot apply` and `/reload` Pi. Workflows appear in slash-command autocomplete as `/wf:<name>`. Type the task right after the command; no `--` separator is needed. With the `bug-hunt`, `security-review`, and `code-review` skills loaded, run `/wf:hardcore-review Review the current change`. After vetting, approve `report-compilation` to generate a Markdown report of confirmed findings.
+Apply the dotfiles with `mise dot apply` and `/reload` Pi. Workflows appear in slash-command autocomplete as `/wf:<name>`. Type the task right after the command; no `--` separator is needed. With the `bug-hunt`, `security-review`, `code-review`, and `test-review` skills loaded, run `/wf:hardcore-review Review the current change`. After the precursor check passes, all four reviewers can run in parallel once approved. `test-review` looks for important changed behaviors and edge cases that existing tests don't exercise or assert. After vetting, approve `report-compilation` to generate a Markdown report of confirmed findings.
 
 `/wf` lists definitions and their validation errors. Run `/reload` after adding or removing workflow files to refresh the slash-command list. Edits to existing definitions still take effect on the next invocation. The original `/wf run` syntax remains available, including for `--approve-each`.
 

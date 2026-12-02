@@ -45,16 +45,24 @@ test("validation rejects invalid graph and dispatch settings", () => {
   );
   assert.equal(g.maxConcurrency, 3);
 });
-test("hardcore-review resolves with the shipped skills and reports only after vet", async () => {
+test("hardcore-review runs four shipped reviewers in parallel before vet", async () => {
   const dir = new URL("../workflows/", import.meta.url).pathname;
   const d = await load(dir, "hardcore-review");
-  const skills = ["bug-hunt", "security-review", "code-review"].map((name) => ({
+  const names = ["bug-hunt", "security-review", "code-review", "test-review"];
+  const skills = names.map((name) => ({
     name,
     filePath: new URL(`../../agents/skills/${name}/SKILL.md`, import.meta.url).pathname,
   }));
-  const { nodes } = resolve(d, d.name, settings, skills);
+  const { nodes, maxConcurrency } = resolve(d, d.name, settings, skills);
   assert.ok(nodes.find((n) => n.id === "contextualize").instruction.prompt.trim());
-  assert.deepEqual(nodes.find((n) => n.id === "vet").dependsOn, skills.map((s) => s.name));
+  assert.equal(maxConcurrency, names.length);
+  for (const name of names) {
+    const reviewer = nodes.find((n) => n.id === name);
+    assert.deepEqual(reviewer.instruction, { skill: name });
+    assert.deepEqual(reviewer.dependsOn, ["precursor-review"]);
+    assert.equal(reviewer.approval, "manual");
+  }
+  assert.deepEqual(nodes.find((n) => n.id === "vet").dependsOn, names);
   const report = nodes.find((n) => n.id === "report-compilation");
   assert.deepEqual(report.dependsOn, ["vet"]);
   assert.equal(report.approval, "manual");
