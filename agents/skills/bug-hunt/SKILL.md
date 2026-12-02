@@ -64,14 +64,13 @@ For example, a feature might work smoothly in test with quality-assurance data, 
 
 ## Workflow
 
-1. Establish branch intent:
-   - Read the current branch, default branch, remotes, and upstream tracking state.
-   - If on `main` or `master`, stop and ask for source and target branches.
-   - If on another branch, use the current branch as source and default branch as target unless the user specified otherwise.
+1. Establish review scope:
+   - Follow an explicit scope on any branch. For unstaged changes, compare the working tree against the index and inspect relevant untracked files separately; do not ask for source and target branches. For staged changes, compare the index against `HEAD`.
+   - If the task calls for a branch comparison but omits the branches, check the current branch, default branch, remotes, and upstream tracking. On a topic branch, default to comparing it against the default branch. Ask for clarification only if the intended comparison is still unclear.
 2. Fan subagents out to understand the change:
    - Use subagents where possible to protect the bug hunter's context window
    - Direct subagents to
-     - Diff source against target with commit summaries and full file changes.
+     - Inspect the diff for the established scope, including commit summaries when applicable.
      - Analyze test-cases and coverage of edge-cases as well as the happy-path
      - Read relevant files when the diff alone is not enough.
      - Read linked issues, tickets, or specs from branch names, commit messages, and changed docs when discoverable.
