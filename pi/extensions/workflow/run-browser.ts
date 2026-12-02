@@ -1,0 +1,166 @@
+import {
+  closeSync, constants, fstatSync, openSync, readSync, statSync,
+} from "node:fs";
+import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { safe } from "./definitions.ts";
+import { loadState, runDir, runs } from "./state.ts";
+import type { State } from "./types.ts";
+import type { DetailRow } from "./run-detail.ts";
+
+const historyLimit = 20;
+const reportLimit = 64 * 1024;
+type Action = { op: "resume" | "retry"; id: string; node?: string };
+type Choice = { step: string } | { action: Action };
+
+function clean(text: string) {
+  return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
+function short(text: string, limit: number) {
+  const line = clean(text).replace(/\s+/g, " ").trim();
+  return line.length > limit ? line.slice(0, limit - 1) + "…" : line;
+}
+
+function recentRuns(root: string, current?: string) {
+  return runs(root)
+    .flatMap((id) => {
+      try {
+        return [{ id, modified: statSync(join(runDir(root, id), "state.json")).mtimeMs }];
+      } catch {
+        return []; // A new or deleted run may not have a state file yet.
+      }
+    })
+    .sort((a, b) =>
+      Number(b.id === current) - Number(a.id === current) ||
+      b.modified - a.modified || a.id.localeCompare(b.id),
+    )
+    .slice(0, historyLimit)
+    .flatMap(({ id }) => {
+      try {
+        return [{ id, state: loadState(runDir(root, id)) }];
+      } catch {
+        return []; // An unreadable snapshot should not hide the other runs.
+      }
+    });
+}
+
+function readReport(file: string) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw Error("Report is not a regular file");
+    const buffer = Buffer.alloc(reportLimit + 1);
+    let bytes = 0;
+    while (bytes < buffer.length) {
+      const n = readSync(fd, buffer, bytes, buffer.length - bytes, null);
+      if (!n) break;
+      bytes += n;
+    }
+    const truncated = bytes > reportLimit;
+    const data = buffer.subarray(0, Math.min(bytes, reportLimit));
+    const text = new TextDecoder().decode(data, { stream: truncated });
+    return clean(text) + (truncated ? "\n\n[Report truncated to 64 KiB]" : "");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function stepReport(dir: string, s: State, id: string) {
+  const record = s.nodes[id];
+  const attempt = record.attempts.at(-1);
+  let diagnostic = attempt?.error ? clean(attempt.error) : undefined;
+  let report: string | undefined;
+  // A verdict failure saves output.md without setting the node's committed output.
+  if (
+    ["succeeded", "failed", "interrupted"].includes(record.status) &&
+    safe(id) && attempt && Number.isSafeInteger(attempt.number) && attempt.number > 0
+  ) {
+    try {
+      report = readReport(join(dir, id, `attempt-${attempt.number}`, "output.md"));
+    } catch (e) {
+      if (e.code !== "ENOENT" || record.status === "succeeded") {
+        diagnostic = [diagnostic, `Could not read the saved report: ${e.message}`].filter(Boolean).join("\n\n");
+      }
+    }
+  }
+  return [diagnostic, report].filter(Boolean).join("\n\n");
+}
+
+function runDetail(s: State, id: string, busy: boolean) {
+  const rows: DetailRow<Choice>[] = s.graph.nodes.map(({ id: step, dependsOn }) => {
+    const waiting = dependsOn.filter((dep) => s.nodes[dep].status !== "succeeded");
+    return {
+      id: `step:${step}`,
+      label: `${step}: ${s.nodes[step].status}${waiting.length ? ` (waiting for ${waiting.join(", ")})` : ""}`,
+      value: { step },
+    };
+  });
+  if (!busy && ["paused", "blocked"].includes(s.status)) {
+    if (s.status === "paused") {
+      rows.push({ id: "resume", label: "Resume run", value: { action: { op: "resume", id } } });
+    }
+    for (const { id: node } of s.graph.nodes) {
+      const record = s.nodes[node];
+      if (["failed", "interrupted"].includes(record.status)) {
+        rows.push({
+          id: `retry:${node}:${record.attempts.at(-1)?.number}`,
+          label: `Retry ${node}`,
+          value: { action: { op: "retry", id, node } },
+        });
+      }
+    }
+  }
+  const completed = Object.values(s.nodes).filter((node) => node.status === "succeeded").length;
+  return {
+    title: `${s.graph.name} · ${s.status} · ${completed}/${s.graph.nodes.length} steps complete`,
+    context: [short(s.task, 100), short(s.cwd, 100)],
+    rows,
+  };
+}
+
+export async function browseRuns(
+  root: string,
+  current: () => { id?: string; busy: boolean },
+  ctx: ExtensionCommandContext,
+  signal: AbortSignal,
+): Promise<Action | undefined> {
+  while (!signal.aborted) {
+    const session = current();
+    const history = recentRuns(root, session.id);
+    if (!history.length) {
+      ctx.ui.notify("No readable workflow runs", "info");
+      return;
+    }
+    const labels = history.map(({ id, state: s }, i) =>
+      `${i + 1}. ${s.graph.name} · ${s.status}${id === session.id ? " (this session)" : ""} · ${short(s.task, 65)}`,
+    );
+    const pick = await ctx.ui.select("Workflow runs · most recently updated", labels, { signal });
+    if (signal.aborted || pick === undefined) return;
+    const run = history[labels.indexOf(pick)];
+    if (!run) return;
+    const dir = runDir(root, run.id);
+    const { showRunDetail } = await import("./run-detail.ts");
+    const readDetail = () => runDetail(loadState(dir), run.id, current().busy);
+    let lastSelected: string | undefined;
+    while (!signal.aborted) {
+      const selected = await showRunDetail(ctx, readDetail, lastSelected, signal);
+      if (signal.aborted) return;
+      if (!selected) break;
+      if ("action" in selected.value) return selected.value.action;
+      lastSelected = selected.id;
+      const { step } = selected.value;
+      const s = loadState(dir);
+      const report = stepReport(dir, s, step);
+      const { previewReport } = await import("./report-view.ts");
+      if (signal.aborted) return;
+      const title = `${s.graph.name} / ${step}`;
+      const insert = await previewReport(ctx, title, report, signal);
+      if (insert && !signal.aborted) {
+        const draft = ctx.ui.getEditorText();
+        ctx.ui.setEditorText(`${draft ? draft + "\n\n" : ""}## Workflow report: ${title}\n\n${report}`);
+        return;
+      }
+    }
+  }
+}

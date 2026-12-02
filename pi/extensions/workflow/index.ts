@@ -1,6 +1,7 @@
 import {
   getAgentDir,
   type ExtensionAPI,
+  type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { check, discover, load, resolve } from "./definitions.ts";
@@ -8,7 +9,11 @@ import { parse, usage } from "./commands.ts";
 import { create, loadState, runDir, runs } from "./state.ts";
 import { Runner } from "./runner.ts";
 import { execute } from "./child.ts";
+import { browseRuns } from "./run-browser.ts";
 import type { State } from "./types.ts";
+
+type BrowserResult = ReturnType<typeof browseRuns>;
+type Command = ReturnType<typeof parse> | NonNullable<Awaited<BrowserResult>>;
 
 function describe(s: State, dir: string) {
   return [
@@ -27,25 +32,33 @@ export default function workflow(pi: ExtensionAPI) {
   const defs = join(getAgentDir(), "workflows"),
     root = join(getAgentDir(), "workflow-runs");
   let active: Runner | undefined,
+    browser: { controller: AbortController; done: BrowserResult } | undefined,
     ended = false;
+  async function closeBrowser() {
+    const open = browser;
+    if (open) {
+      open.controller.abort();
+      await open.done.catch(() => {});
+    }
+  }
   pi.on("session_shutdown", async () => {
     ended = true;
+    browser?.controller.abort();
     if (active && !active.closed) {
       active.stop("paused", true);
       await active.done;
     }
   });
-  pi.registerCommand("wf", {
-    description: usage,
-    handler: async (args, ctx) => {
+  const handler = (parseArgs: (args: string) => ReturnType<typeof parse>) =>
+    async (args: string, ctx: ExtensionCommandContext) => {
       const tell = (text: string) => ctx.ui.notify(text, "info");
       try {
-        const c = parse(args),
-          settings = {
-            model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "",
-            thinking: pi.getThinkingLevel(),
-            tools: pi.getActiveTools(),
-          };
+        let c: Command = parseArgs(args);
+        const settings = {
+          model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "",
+          thinking: pi.getThinkingLevel(),
+          tools: pi.getActiveTools(),
+        };
         const definition = async (name: string) =>
           resolve(
             await load(defs, name),
@@ -69,16 +82,36 @@ export default function workflow(pi: ExtensionAPI) {
           return;
         }
         if (c.op === "status") {
-          const ids = c.id ? [c.id] : active ? [active.s.id] : runs(root);
-          tell(
-            ids
-              .map((id) => {
-                const dir = runDir(root, id);
-                return describe(loadState(dir), dir);
-              })
-              .join("\n\n") || "No workflow runs",
-          );
-          return;
+          if (!c.id && ctx.mode === "tui") {
+            check(!ended, "Session replaced");
+            check(!browser && !active?.dialog, "A workflow dialog is already open");
+            const controller = new AbortController();
+            const done = browseRuns(
+              root,
+              () => ({ id: active?.s.id, busy: !!active && !active.closed }),
+              ctx,
+              controller.signal,
+            );
+            browser = { controller, done };
+            try {
+              const action = await done;
+              if (!action) return;
+              c = action;
+            } finally {
+              browser = undefined;
+            }
+          } else {
+            const ids = c.id ? [c.id] : active ? [active.s.id] : runs(root);
+            tell(
+              ids
+                .map((id) => {
+                  const dir = runDir(root, id);
+                  return describe(loadState(dir), dir);
+                })
+                .join("\n\n") || "No workflow runs",
+            );
+            return;
+          }
         }
         if (
           c.op === "pause" ||
@@ -102,8 +135,11 @@ export default function workflow(pi: ExtensionAPI) {
         const runner = new Runner(dir, {
           execute,
           approve: ctx.hasUI
-            ? async (nodes, s, signal) =>
-                ctx.ui.select(
+            ? async (nodes, s, signal) => {
+                // Never stack an approval prompt over the run browser.
+                await closeBrowser();
+                if (ended || signal.aborted) return;
+                return ctx.ui.select(
                   "Authorize this batch?\n" +
                     nodes
                       .map(
@@ -113,14 +149,19 @@ export default function workflow(pi: ExtensionAPI) {
                       .join("\n"),
                   ["approve", "remain paused", "cancel"],
                   { signal },
-                )
+                );
+              }
             : undefined,
           notify: (s, error) => {
             ctx.ui.setStatus(
               "wf",
               `${s.graph.name}: ${s.status} (${Object.values(s.nodes).filter((n) => n.status === "succeeded").length}/${s.graph.nodes.length})`,
             );
-            if (error || s.status !== "active") tell(error || describe(s, dir));
+            if (error || s.status !== "active") {
+              tell(error || (ctx.mode === "tui"
+                ? `${s.graph.name}: ${s.status} · /wf status to view steps and reports`
+                : describe(s, dir)));
+            }
           },
         });
         active = runner;
@@ -132,11 +173,22 @@ export default function workflow(pi: ExtensionAPI) {
           runner.stop("cancelled");
         } else {
           runner.start(c.node);
-          tell(`Workflow ${id}: ${dir}`);
+          tell(ctx.mode === "tui"
+            ? `${runner.s.graph.name}: ${runner.s.status} · /wf status`
+            : `Workflow ${id}: ${dir}`);
         }
       } catch (e) {
         ctx.ui.notify(String(e), "error");
       }
-    },
-  });
+    };
+  pi.registerCommand("wf", { description: usage, handler: handler(parse) });
+  for (const name of discover(defs)) {
+    pi.registerCommand(`wf:${name}`, {
+      description: `Run the ${name} workflow (provide a task)`,
+      handler: handler((task) => {
+        check(task.trim(), `Usage: /wf:${name} TASK`);
+        return { op: "run", name, task };
+      }),
+    });
+  }
 }

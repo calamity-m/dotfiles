@@ -1,9 +1,11 @@
 # Local workflows (`/wf`)
 
-Apply the dotfiles with `mise dot apply` and `/reload` Pi. `/wf` lists personal definitions and their validation errors. With the `bug-hunt`, `security-review`, and `code-review` skills loaded, run `/wf run hardcore-review -- Review the current change`. After vetting, approve `report-compilation` to generate a Markdown report of confirmed findings. `/wf status` shows its output path.
+Apply the dotfiles with `mise dot apply` and `/reload` Pi. Workflows appear in slash-command autocomplete as `/wf:<name>`. Type the task right after the command; no `--` separator is needed. With the `bug-hunt`, `security-review`, and `code-review` skills loaded, run `/wf:hardcore-review Review the current change`. After vetting, approve `report-compilation` to generate a Markdown report of confirmed findings.
+
+`/wf` lists definitions and their validation errors. Run `/reload` after adding or removing workflow files to refresh the slash-command list. Edits to existing definitions still take effect on the next invocation. The original `/wf run` syntax remains available, including for `--approve-each`.
 
 ```text
-/wf run tiny -- Review the current change
+/wf:tiny Review the current change
 /wf run tiny --approve-each -- Review the current change
 /wf status [run-id]
 /wf pause
@@ -12,7 +14,9 @@ Apply the dotfiles with `mise dot apply` and `/reload` Pi. `/wf` lists personal 
 /wf cancel [run-id]
 ```
 
-Commands return after scheduling. Use status to see run IDs, node states, errors and output paths. One run at a time per Pi runtime; another Pi cannot take a live run. A run has no background service. Pausing stops new dispatch but lets active children finish. Reloading, switching sessions or quitting interrupts active children. Cancel terminates the run permanently.
+In the terminal UI, `/wf status` without an ID opens the run picker. It shows this session's run first, then recent runs. Select a run to see its steps and any available **Resume** or **Retry** actions. Select a step to read its report or failure diagnostic. Scroll with the arrow or page keys, press `Esc` to go back, or press `i` to append the preview to your prompt draft without sending it. Large reports show up to 64 KiB; the saved artifact is unchanged. The run detail view refreshes once a second while open and keeps the highlighted step selected. The history picker and an open report are snapshots; a pending approval prompt takes precedence over the detail view. `/wf status <run-id>` and non-terminal clients retain the text summary with IDs and paths.
+
+Commands return after scheduling. One run at a time per Pi runtime; another Pi cannot take a live run. A run has no background service. Pausing stops new dispatch but lets active children finish. Reloading, switching sessions or quitting interrupts active children. Cancel terminates the run permanently.
 
 ## Write a definition
 
