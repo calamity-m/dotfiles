@@ -1,6 +1,6 @@
 # Local workflows (`/wf`)
 
-Apply the dotfiles with `mise dot apply` and `/reload` Pi. `/wf` lists personal definitions and their validation errors. `hardcore-review` is deliberately **not runnable**: replace all six `{ unresolved: ... }` instructions in `pi/workflows/hardcore-review.ts` with real prompts or loaded skills. `bug-hunt` already refers to a skill. No children start for an incomplete graph.
+Apply the dotfiles with `mise dot apply` and `/reload` Pi. `/wf` lists personal definitions and their validation errors. With the `bug-hunt`, `security-review`, and `code-review` skills loaded, run `/wf run hardcore-review -- Review the current change`. After vetting, approve `report-compilation` to generate a Markdown report of confirmed findings. `/wf status` shows its output path.
 
 ```text
 /wf run tiny -- Review the current change
@@ -37,6 +37,8 @@ Each node gets a fresh Pi session in the original cwd. Its saved stdin contains 
 Model (`provider/model`), thinking level, and active tool names are snapshotted from the parent; individual node overrides **replace**, not merge. `tools: []` selects no direct tools. Children load normal trusted extensions/providers/MCP. Missing parent-only tools, mismatched models, clamped thinking, stale skills and child authentication failures are errors, not fallback behavior. Configure the same provider/extension in the child, or change the definition and start a new run. Tool selection does not constrain everything reachable through codemode or MCP. Session isolation is **not a sandbox**: Bash, extensions and concurrent nodes share the working tree and can have side effects.
 
 ## Gates and recovery
+
+A node can set `requiredFirstLine` to an exact verdict such as `PASS`. If its report starts with anything else, the attempt fails and dependents do not run. The report is saved in `output.md` for inspection; after addressing the blocker, retry the gate. This checks the reported verdict, not the underlying build or test process independently.
 
 `manual` gates (or all nodes with `--approve-each`) show a batch of ready nodes, settings and dependency paths. Approve authorizes the displayed attempts; dismiss/remain paused launches none of them. With no UI a gate pauses. Resume reoffers undecided gates; already-approved, not-yet-started attempts retain their approval. Cancel or shutdown invalidates an outstanding dialog.
 

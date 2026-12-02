@@ -12,7 +12,7 @@ import {
 } from "../extensions/workflow/state.ts";
 import { resolve } from "../extensions/workflow/definitions.ts";
 const step = () => new Promise((r) => setImmediate(r));
-function fixture(t, nodes, each = false, limit = 3) {
+function fixture(t, nodes, each = false, limit = 3, overrides = {}) {
   const root = mkdtempSync(join(tmpdir(), "wf-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const graph = resolve(
@@ -23,6 +23,7 @@ function fixture(t, nodes, each = false, limit = 3) {
         id,
         dependsOn,
         instruction: { prompt: "inspect" },
+        ...overrides[id],
       })),
     },
     "demo",
@@ -31,6 +32,27 @@ function fixture(t, nodes, each = false, limit = 3) {
   );
   return join(root, create(root, graph, "TASK", root, each));
 }
+test("a failed review verdict blocks downstream work until a passing retry", async (t) => {
+  const dir = fixture(t, [["gate"], ["review", "gate"]], false, 1, { gate: { requiredFirstLine: "PASS" } });
+  const calls = [];
+  let verdict = "FAIL\nExpected 10 tests, but none ran.";
+  const ports = { execute: async ({ node }) => {
+    calls.push(node.id);
+    return node.id === "gate" ? verdict : "reviewed";
+  }};
+  const first = new Runner(dir, ports);
+  first.start();
+  await first.done;
+  assert.deepEqual(calls, ["gate"]);
+  assert.equal(first.s.status, "blocked");
+  assert.match(first.s.nodes.gate.attempts[0].error, /output\.md/);
+  verdict = "PASS\r\nAll 10 passed.";
+  const retry = new Runner(dir, ports);
+  retry.start("gate");
+  await retry.done;
+  assert.deepEqual(calls, ["gate", "gate", "review"]);
+  assert.equal(retry.s.status, "succeeded");
+});
 test("bounded fan-out, explicit retry, immutable sibling outputs and join handoff", async (t) => {
   const dir = fixture(t, [
     ["root"],

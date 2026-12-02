@@ -45,22 +45,20 @@ test("validation rejects invalid graph and dispatch settings", () => {
   );
   assert.equal(g.maxConcurrency, 3);
 });
-test("scaffold names all six unresolved nodes together", async () => {
-  const dir = new URL("../workflows/", import.meta.url).pathname,
-    d = await load(dir, "hardcore-review");
-  assert.throws(
-    () => resolve(d, d.name, settings, []),
-    (e) => {
-      for (const n of d.nodes.filter((n) => "unresolved" in n.instruction))
-        assert.match(e.message, new RegExp(`\n${n.id}:`));
-      return e.message.split("\n").length === 7;
-    },
-  );
-  assert.deepEqual(d.nodes.find((n) => n.id === "vet").dependsOn, [
-    "bug-hunt",
-    "security-review",
-    "code-review",
-  ]);
+test("hardcore-review resolves with the shipped skills and reports only after vet", async () => {
+  const dir = new URL("../workflows/", import.meta.url).pathname;
+  const d = await load(dir, "hardcore-review");
+  const skills = ["bug-hunt", "security-review", "code-review"].map((name) => ({
+    name,
+    filePath: new URL(`../../agents/skills/${name}/SKILL.md`, import.meta.url).pathname,
+  }));
+  const { nodes } = resolve(d, d.name, settings, skills);
+  assert.ok(nodes.find((n) => n.id === "contextualize").instruction.prompt.trim());
+  assert.deepEqual(nodes.find((n) => n.id === "vet").dependsOn, skills.map((s) => s.name));
+  const report = nodes.find((n) => n.id === "report-compilation");
+  assert.deepEqual(report.dependsOn, ["vet"]);
+  assert.equal(report.approval, "manual");
+  assert.ok(report.instruction.prompt.trim());
 });
 test("trusted TS reload by content, not filename", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "workflow-"));

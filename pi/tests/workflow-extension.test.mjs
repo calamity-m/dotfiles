@@ -48,7 +48,13 @@ test("command grammar preserves multiline task and rejects surplus arguments/uns
   ])
     assert.throws(() => parse(args));
 });
-test("registration, scaffold diagnostic, no-UI gating and session replacement", async () => {
+test("registration, scaffold diagnostic, no-UI gating and session replacement", async (t) => {
+  const prev = process.env.PI_WORKFLOW_CHILD;
+  delete process.env.PI_WORKFLOW_CHILD;
+  t.after(() => {
+    if (prev === undefined) delete process.env.PI_WORKFLOW_CHILD;
+    else process.env.PI_WORKFLOW_CHILD = prev;
+  });
   const events = {},
     commands = {},
     messages = [];

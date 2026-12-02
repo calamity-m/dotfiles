@@ -7,6 +7,7 @@ export type WorkflowNode = {
   dependsOn?: string[];
   instruction: Instruction;
   approval?: "auto" | "manual";
+  requiredFirstLine?: string;
   model?: string;
   thinking?: string;
   tools?: string[];

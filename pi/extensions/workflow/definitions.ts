@@ -82,6 +82,11 @@ export function resolve(
       n.approval === undefined || ["auto", "manual"].includes(n.approval),
       `${n.id}: invalid approval`,
     );
+    check(
+      n.requiredFirstLine === undefined ||
+        (typeof n.requiredFirstLine === "string" && !!n.requiredFirstLine.trim() && !/[\r\n]/.test(n.requiredFirstLine)),
+      `${n.id}: expected a nonempty single-line requiredFirstLine`,
+    );
     const i = n.instruction;
     check(
       i &&
@@ -112,6 +117,7 @@ export function resolve(
       instruction: i,
       dependsOn,
       approval: n.approval ?? "auto",
+      requiredFirstLine: n.requiredFirstLine,
       model,
       thinking,
       tools,

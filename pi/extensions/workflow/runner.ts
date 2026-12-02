@@ -266,6 +266,10 @@ export class Runner {
         c.signal.throwIfAborted();
         check(result.trim(), "Empty final text");
         atomic(join(dir, "output.md"), result);
+        if (n.requiredFirstLine !== undefined) {
+          check(result.split(/\r?\n/, 1)[0] === n.requiredFirstLine,
+            `Review gate did not return ${JSON.stringify(n.requiredFirstLine)}; see ${join(dir, "output.md")}`);
+        }
         a.outputHash = hash(result);
         r.output = join(rel, "output.md");
         r.status = "succeeded";
