@@ -1,6 +1,6 @@
 # Local workflows (`/wf`)
 
-Apply the dotfiles with `mise dot apply` and `/reload` Pi. Workflows appear in slash-command autocomplete as `/wf:<name>`. Type the task right after the command; no `--` separator is needed. With the `bug-hunt`, `security-review`, `code-review`, and `test-review` skills loaded, run `/wf:hardcore-review Review the current change`. After the precursor check passes, all four reviewers can run in parallel once approved. `test-review` looks for important changed behaviors and edge cases that existing tests don't exercise or assert. After vetting, approve `report-compilation` to generate a Markdown report of confirmed findings.
+Apply the dotfiles with `mise dot apply` and `/reload` Pi. Workflows appear in slash-command autocomplete as `/wf:<name>`. Type the task right after the command; no `--` separator is needed. With the `bug-hunt`, `security-review`, `code-review`, and `test-review` skills loaded, run `/wf:hardcore-review Review the current change`. Approve the initial context step; after the precursor check passes, all four reviewers can run in parallel. `test-review` looks for important changed behaviors and edge cases that existing tests don't exercise or assert. After vetting, `report-compilation` generates a Markdown report of confirmed findings.
 
 `/wf` lists definitions and their validation errors. Run `/reload` after adding or removing workflow files to refresh the slash-command list. Edits to existing definitions still take effect on the next invocation. The original `/wf run` syntax remains available, including for `--approve-each`.
 
@@ -18,9 +18,15 @@ In the terminal UI, `/wf status` without an ID opens the run picker. It shows th
 
 Commands return after scheduling. One run at a time per Pi runtime; another Pi cannot take a live run. A run has no background service. Pausing stops new dispatch but lets active children finish. Reloading, switching sessions or quitting interrupts active children. Cancel terminates the run permanently.
 
+## Software factory
+
+Run `/wf:software-factory Implement the plan in <path>` (or supply a task directly). This standalone workflow does an implementation, a review, and a judgment in each of up to three rounds. It does not invoke `hardcore-review`. Approve each implementation round separately. Review and judgment use the built-in inspection tools, not shell or editing tools; the implementer runs checks and reports the results.
+
+The judge's `DONE` ends the run successfully. `REVISE` offers the next implementation round with the original task and the judge's accepted findings. `BLOCKED`, or `REVISE` on the last round, ends the run as `incomplete`. Open the latest judge report in `/wf status` for remaining work or the blocker; start a new run to continue from that report. Unused rounds show as `skipped`. A malformed verdict is a failed step instead: retry the judge without redoing the implementation or review.
+
 ## Write a definition
 
-Only `<agentDir>/workflows/*.ts` is discovered (normally `~/.pi/agent/workflows/`, symlinked to `pi/workflows/`). Imports **execute trusted user TypeScript**, not project configuration. Export plain data. Example `tiny.ts`:
+Only `<agentDir>/workflows/*.ts` is discovered (normally `~/.pi/agent/workflows/`, symlinked to `pi/workflows/`). Imports **execute trusted user TypeScript**, not project configuration. Export plain data; you can generate it in the definition. Example `tiny.ts`:
 
 ```ts
 export default {
@@ -34,7 +40,7 @@ export default {
 };
 ```
 
-See [`types.ts`](types.ts) for the contract. Names match filenames; IDs use lowercase letters, digits, hyphens and underscores, starting with a letter or digit. IDs/dependencies must be unique. No loops, conditions or executable node callbacks. Dependencies default to `[]`, concurrency to 3, approval to `auto`. Independent ready nodes run in definition order up to the limit; joins wait for **every** dependency to succeed.
+See [`types.ts`](types.ts) for the contract. Names match filenames; IDs use lowercase letters, digits, hyphens and underscores, starting with a letter or digit. IDs/dependencies must be unique. No cycles or executable node callbacks. Dependencies default to `[]`, concurrency to 3, approval to `auto`. Independent ready nodes run in definition order up to the limit; a node only runs if **every** dependency succeeds.
 
 Each node gets a fresh Pi session in the original cwd. Its saved stdin contains only its instruction, original task, and direct dependencies’ Markdown outputs in dependency-list order—not conversations or implicit ancestors. Combined input over 1 MiB fails instead of truncating. Skills are resolved by loaded name and invoked with native `/skill:name` using the recorded skill path. Changing the skill file prevents a new attempt using it; start a new run. Referenced assets and workspace files are not snapshotted.
 
@@ -43,6 +49,8 @@ Model (`provider/model`), thinking level, and active tool names are snapshotted 
 ## Gates and recovery
 
 A node can set `requiredFirstLine` to an exact verdict such as `PASS`. If its report starts with anything else, the attempt fails and dependents do not run. The report is saved in `output.md` for inspection; after addressing the blocker, retry the gate. This checks the reported verdict, not the underlying build or test process independently.
+
+For routing, set `verdicts` instead, for example `{ DONE: 'ok', REVISE: 'ok', BLOCKED: 'incomplete' }`. Keys are exact uppercase first-line tokens (letters, digits, `_` and `-`, starting with a letter). Undeclared tokens fail the step. A declared token commits the report as a successful step; `incomplete` means the run ends `incomplete` if all steps otherwise succeeded or were skipped. On a dependent node, `when: { source: 'judge', verdict: 'REVISE' }` requires that verdict from the named direct dependency. A different valid verdict skips the node, and a skipped dependency skips any node that requires it. A failed dependency still blocks work rather than acting as a verdict. Use [`unrollRounds`](rounds.ts) to generate round-scoped IDs and refer to the previous round while building a finite DAG; see [`software-factory.ts`](../../workflows/software-factory.ts).
 
 `manual` gates (or all nodes with `--approve-each`) show a batch of ready nodes, settings and dependency paths. Approve authorizes the displayed attempts; dismiss/remain paused launches none of them. With no UI a gate pauses. Resume reoffers undecided gates; already-approved, not-yet-started attempts retain their approval. Cancel or shutdown invalidates an outstanding dialog.
 

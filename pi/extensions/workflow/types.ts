@@ -8,6 +8,8 @@ export type WorkflowNode = {
   instruction: Instruction;
   approval?: "auto" | "manual";
   requiredFirstLine?: string;
+  verdicts?: Record<string, "ok" | "incomplete">;
+  when?: { source: string; verdict: string };
   model?: string;
   thinking?: string;
   tools?: string[];
@@ -42,9 +44,12 @@ export type RecordNode = {
     | "succeeded"
     | "failed"
     | "interrupted"
-    | "cancelled";
+    | "cancelled"
+    | "skipped";
   attempts: Attempt[];
   output?: string;
+  verdict?: string;
+  skipReason?: string;
 };
 export type State = {
   version: 1;
@@ -53,6 +58,6 @@ export type State = {
   task: string;
   graph: Graph;
   approveEach: boolean;
-  status: "active" | "paused" | "blocked" | "succeeded" | "cancelled";
+  status: "active" | "paused" | "blocked" | "succeeded" | "cancelled" | "incomplete";
   nodes: Record<string, RecordNode>;
 };

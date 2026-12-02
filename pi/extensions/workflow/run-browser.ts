@@ -69,7 +69,8 @@ function readReport(file: string) {
 function stepReport(dir: string, s: State, id: string) {
   const record = s.nodes[id];
   const attempt = record.attempts.at(-1);
-  let diagnostic = attempt?.error ? clean(attempt.error) : undefined;
+  let diagnostic = record.skipReason ?? attempt?.error;
+  if (diagnostic) diagnostic = clean(diagnostic);
   let report: string | undefined;
   // A verdict failure saves output.md without setting the node's committed output.
   if (
@@ -89,10 +90,12 @@ function stepReport(dir: string, s: State, id: string) {
 
 function runDetail(s: State, id: string, busy: boolean) {
   const rows: DetailRow<Choice>[] = s.graph.nodes.map(({ id: step, dependsOn }) => {
+    const record = s.nodes[step];
     const waiting = dependsOn.filter((dep) => s.nodes[dep].status !== "succeeded");
+    const detail = record.skipReason ?? record.verdict ?? (waiting.length ? `waiting for ${waiting.join(", ")}` : undefined);
     return {
       id: `step:${step}`,
-      label: `${step}: ${s.nodes[step].status}${waiting.length ? ` (waiting for ${waiting.join(", ")})` : ""}`,
+      label: `${step}: ${record.status}${detail ? ` (${detail})` : ""}`,
       value: { step },
     };
   });
@@ -111,9 +114,11 @@ function runDetail(s: State, id: string, busy: boolean) {
       }
     }
   }
-  const completed = Object.values(s.nodes).filter((node) => node.status === "succeeded").length;
+  const records = Object.values(s.nodes);
+  const completed = records.filter((node) => node.status === "succeeded").length;
+  const skipped = records.filter((node) => node.status === "skipped").length;
   return {
-    title: `${s.graph.name} · ${s.status} · ${completed}/${s.graph.nodes.length} steps complete`,
+    title: `${s.graph.name} · ${s.status} · ${completed}/${records.length} steps complete${skipped ? ` · ${skipped} skipped` : ""}`,
     context: [short(s.task, 100), short(s.cwd, 100)],
     rows,
   };

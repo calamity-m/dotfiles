@@ -45,6 +45,21 @@ test("validation rejects invalid graph and dispatch settings", () => {
   );
   assert.equal(g.maxConcurrency, 3);
 });
+test("conditional dependencies require a declared verdict on a direct dependency", () => {
+  const judge = { ...node, id: "judge", verdicts: { DONE: "ok", REVISE: "ok", BLOCKED: "incomplete" } };
+  const next = {
+    ...node,
+    dependsOn: ["judge"],
+    when: { source: "judge", verdict: "REVISE" },
+  };
+  assert.deepEqual(graph([next, judge]).nodes[0].when, next.when);
+  for (const invalid of [null, [], {}, { "\nREVISE": "ok" }, { REVISE: "unknown" }])
+    assert.throws(() => graph([{ ...judge, verdicts: invalid }]), /invalid verdicts/);
+  assert.throws(() => graph([{ ...judge, requiredFirstLine: "DONE" }]), /invalid verdicts/);
+  assert.throws(() => graph([{ ...next, dependsOn: [] }, judge]), /direct dependency/);
+  assert.throws(() => graph([next, { ...judge, verdicts: { DONE: "ok" } }]), /undeclared verdict/);
+  assert.throws(() => graph([next, { ...judge, dependsOn: ["a"] }]), /cycle/);
+});
 test("hardcore-review runs four shipped reviewers in parallel before vet", async () => {
   const dir = new URL("../workflows/", import.meta.url).pathname;
   const d = await load(dir, "hardcore-review");
@@ -60,12 +75,12 @@ test("hardcore-review runs four shipped reviewers in parallel before vet", async
     const reviewer = nodes.find((n) => n.id === name);
     assert.deepEqual(reviewer.instruction, { skill: name });
     assert.deepEqual(reviewer.dependsOn, ["precursor-review"]);
-    assert.equal(reviewer.approval, "manual");
+    assert.equal(reviewer.approval, "auto");
   }
   assert.deepEqual(nodes.find((n) => n.id === "vet").dependsOn, names);
   const report = nodes.find((n) => n.id === "report-compilation");
   assert.deepEqual(report.dependsOn, ["vet"]);
-  assert.equal(report.approval, "manual");
+  assert.equal(report.approval, "auto");
   assert.ok(report.instruction.prompt.trim());
 });
 test("trusted TS reload by content, not filename", async (t) => {

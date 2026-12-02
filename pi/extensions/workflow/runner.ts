@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   atomic,
   identity,
+  isTerminal,
   lock,
   loadState,
   recover,
@@ -75,10 +76,7 @@ export class Runner {
   }
   start(retry?: string) {
     try {
-      check(
-        !["succeeded", "cancelled"].includes(this.s.status),
-        "Run is terminal",
-      );
+      check(!isTerminal(this.s.status), "Run is terminal");
       if (retry) {
         const n = this.s.nodes[retry];
         check(
@@ -106,7 +104,7 @@ export class Runner {
     if (mode === "cancelled")
       for (const n of Object.values(this.s.nodes))
         if (
-          !["succeeded", "failed", "interrupted", "running"].includes(n.status)
+          !["succeeded", "failed", "interrupted", "running", "skipped"].includes(n.status)
         )
           n.status = "cancelled";
     this.persist();
@@ -134,15 +132,50 @@ export class Runner {
       if (!this.active.size) this.close();
     }
   }
+  skipUnreachable() {
+    const { nodes, graph } = this.s;
+    let any = false, changed: boolean;
+    // Definitions need not be listed in dependency order.
+    do {
+      changed = false;
+      for (const { id, dependsOn, when } of graph.nodes) {
+        const r = nodes[id];
+        if (r.status !== "pending") continue;
+        const source = when && nodes[when.source];
+        const skipped = dependsOn.find((dep) => nodes[dep].status === "skipped");
+        if (when && source?.status === "succeeded" && source.verdict !== when.verdict) {
+          r.skipReason = `${when.source} returned ${source.verdict}; requires ${when.verdict}`;
+        } else if (skipped) {
+          r.skipReason = `Dependency ${skipped} was skipped`;
+        } else {
+          continue;
+        }
+        r.status = "skipped";
+        any = changed = true;
+      }
+    } while (changed);
+    if (any) this.checkpoint();
+  }
+  outcome(): "blocked" | "incomplete" | "succeeded" {
+    const { nodes, graph } = this.s;
+    if (Object.values(nodes).some((n) => n.status !== "succeeded" && n.status !== "skipped"))
+      return "blocked";
+    return graph.nodes.some(({ id, verdicts }) => {
+      const verdict = nodes[id].verdict;
+      return verdict !== undefined && verdicts?.[verdict] === "incomplete";
+    }) ? "incomplete" : "succeeded";
+  }
   schedule() {
     const s = this.s;
-    if (
-      !this.fatal &&
-      s.status === "paused" &&
-      Object.values(s.nodes).every((n) => n.status === "succeeded")
-    ) {
-      s.status = "succeeded";
-      this.checkpoint();
+    if (!this.fatal && (s.status === "active" || s.status === "paused")) {
+      this.skipUnreachable();
+      if (s.status === "paused" && !this.active.size) {
+        const outcome = this.outcome();
+        if (outcome !== "blocked") {
+          s.status = outcome;
+          this.checkpoint();
+        }
+      }
     }
     if (s.status !== "active" || this.fatal) {
       if (!this.active.size) this.close();
@@ -207,9 +240,7 @@ export class Runner {
         });
     }
     if (!ready.length && !this.active.size && !this.dialog) {
-      s.status = Object.values(s.nodes).every((r) => r.status === "succeeded")
-        ? "succeeded"
-        : "blocked";
+      s.status = this.outcome();
       this.checkpoint();
       this.close();
     }
@@ -266,12 +297,18 @@ export class Runner {
         c.signal.throwIfAborted();
         check(result.trim(), "Empty final text");
         atomic(join(dir, "output.md"), result);
+        const firstLine = result.split(/\r?\n/, 1)[0];
         if (n.requiredFirstLine !== undefined) {
-          check(result.split(/\r?\n/, 1)[0] === n.requiredFirstLine,
+          check(firstLine === n.requiredFirstLine,
             `Review gate did not return ${JSON.stringify(n.requiredFirstLine)}; see ${join(dir, "output.md")}`);
+        }
+        if (n.verdicts) {
+          check(Object.hasOwn(n.verdicts, firstLine),
+            `Expected verdict ${Object.keys(n.verdicts).join(", ")}; see ${join(dir, "output.md")}`);
         }
         a.outputHash = hash(result);
         r.output = join(rel, "output.md");
+        if (n.verdicts) r.verdict = firstLine;
         r.status = "succeeded";
       })
       .catch((e) => {

@@ -87,6 +87,23 @@ export function resolve(
         (typeof n.requiredFirstLine === "string" && !!n.requiredFirstLine.trim() && !/[\r\n]/.test(n.requiredFirstLine)),
       `${n.id}: expected a nonempty single-line requiredFirstLine`,
     );
+    if (n.verdicts !== undefined) {
+      check(
+        n.requiredFirstLine === undefined && n.verdicts &&
+          typeof n.verdicts === "object" && !Array.isArray(n.verdicts) &&
+          Object.keys(n.verdicts).length > 0 &&
+          Object.entries(n.verdicts).every(([verdict, effect]) =>
+            /^[A-Z][A-Z0-9_-]*$/.test(verdict) && ["ok", "incomplete"].includes(effect),
+          ),
+        `${n.id}: invalid verdicts (use uppercase tokens, without requiredFirstLine)`,
+      );
+    }
+    if (n.when !== undefined) {
+      check(
+        n.when && dependsOn.includes(n.when.source) && typeof n.when.verdict === "string",
+        `${n.id}: when must refer to a direct dependency and declare a verdict`,
+      );
+    }
     const i = n.instruction;
     check(
       i &&
@@ -118,11 +135,19 @@ export function resolve(
       dependsOn,
       approval: n.approval ?? "auto",
       requiredFirstLine: n.requiredFirstLine,
+      verdicts: n.verdicts,
+      when: n.when,
       model,
       thinking,
       tools,
     };
   });
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const { id, when } of nodes) {
+    if (!when) continue;
+    const verdicts = byId.get(when.source)?.verdicts;
+    check(verdicts && Object.hasOwn(verdicts, when.verdict), `${id}: undeclared verdict on ${when.source}`);
+  }
   const done = new Set();
   while (done.size < nodes.length) {
     const ready = nodes.filter(

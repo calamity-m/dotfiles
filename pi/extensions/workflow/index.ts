@@ -6,7 +6,7 @@ import {
 import { join } from "node:path";
 import { check, discover, load, resolve } from "./definitions.ts";
 import { parse, usage } from "./commands.ts";
-import { create, loadState, runDir, runs } from "./state.ts";
+import { create, isTerminal, loadState, runDir, runs } from "./state.ts";
 import { Runner } from "./runner.ts";
 import { execute } from "./child.ts";
 import { browseRuns } from "./run-browser.ts";
@@ -23,7 +23,8 @@ function describe(s: State, dir: string) {
         blocked = n.dependsOn.filter(
           (id) => s.nodes[id].status !== "succeeded",
         );
-      return `${n.id}: ${r.status}${blocked.length ? " (waiting for " + blocked.join(", ") + ")" : ""} ${r.attempts.at(-1)?.error ?? ""}${r.output ? join(dir, r.output) : ""}`;
+      const detail = r.skipReason ?? r.verdict ?? (blocked.length ? `waiting for ${blocked.join(", ")}` : undefined);
+      return [`${n.id}: ${r.status}${detail ? ` (${detail})` : ""}`, r.attempts.at(-1)?.error, r.output && join(dir, r.output)].filter(Boolean).join(" ");
     }),
   ].join("\n");
 }
@@ -153,9 +154,12 @@ export default function workflow(pi: ExtensionAPI) {
               }
             : undefined,
           notify: (s, error) => {
+            const records = Object.values(s.nodes);
+            const complete = records.filter((n) => n.status === "succeeded").length;
+            const skipped = records.filter((n) => n.status === "skipped").length;
             ctx.ui.setStatus(
               "wf",
-              `${s.graph.name}: ${s.status} (${Object.values(s.nodes).filter((n) => n.status === "succeeded").length}/${s.graph.nodes.length})`,
+              `${s.graph.name}: ${s.status} (${complete}/${records.length}${skipped ? `, ${skipped} skipped` : ""})`,
             );
             if (error || s.status !== "active") {
               tell(error || (ctx.mode === "tui"
@@ -166,7 +170,7 @@ export default function workflow(pi: ExtensionAPI) {
         });
         active = runner;
         if (c.op === "cancel") {
-          if (["succeeded", "cancelled"].includes(runner.s.status)) {
+          if (isTerminal(runner.s.status)) {
             runner.close();
             throw Error("Run is terminal");
           }

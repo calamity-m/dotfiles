@@ -14,6 +14,9 @@ import { spawnSync } from "node:child_process";
 import { safe, check, hash } from "./definitions.ts";
 import type { Graph, State } from "./types.ts";
 
+export const isTerminal = (status: State["status"]) =>
+  status === "succeeded" || status === "cancelled" || status === "incomplete";
+
 export function atomic(file: string, data: string) {
   const tmp = file + "." + randomUUID() + ".tmp";
   try {
