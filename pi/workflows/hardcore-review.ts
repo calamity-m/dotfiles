@@ -32,25 +32,21 @@ Give the next reviewers a short Markdown handoff: what changed, commands run and
     {
       id: "bug-hunt",
       dependsOn: ["precursor-review"],
-      approval: "manual",
       instruction: { skill: "bug-hunt" },
     },
     {
       id: "security-review",
       dependsOn: ["precursor-review"],
-      approval: "manual",
       instruction: { skill: "security-review" },
     },
     {
       id: "code-review",
       dependsOn: ["precursor-review"],
-      approval: "manual",
       instruction: { skill: "code-review" },
     },
     {
       id: "test-review",
       dependsOn: ["precursor-review"],
-      approval: "manual",
       instruction: { skill: "test-review" },
     },
     {
@@ -69,7 +65,6 @@ Return two Markdown sections for report-compilation:
     {
       id: "report-compilation",
       dependsOn: ["vet"],
-      approval: "manual",
       instruction: {
         prompt: `Write a short Markdown review report for the person who requested the review. Use the original task for context and vet's confirmed findings as your only source of conclusions. Do not start another review.
 
