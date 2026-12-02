@@ -1,3 +1,14 @@
+-- Display inline hints when the attached language server supports them.
+vim.api.nvim_create_autocmd("LspAttach", {
+	group = vim.api.nvim_create_augroup("lsp_inlay_hints", { clear = true }),
+	callback = function(event)
+		local client = vim.lsp.get_client_by_id(event.data.client_id)
+		if client and client:supports_method("textDocument/inlayHint", event.buf) then
+			vim.lsp.inlay_hint.enable(true, { bufnr = event.buf })
+		end
+	end,
+})
+
 -- Lua
 vim.lsp.config("lua_ls", {
 	settings = {
@@ -155,7 +166,7 @@ map("n", "<leader>gD", vim.lsp.buf.declaration, { desc = "Go to declaration" })
 map("n", "<leader>gi", telescope_builtin.lsp_implementations, { desc = "Go to implementation" })
 map("n", "<leader>gc", telescope_builtin.lsp_incoming_calls, { desc = "Go to incoming calls" })
 map("n", "<leader>gC", telescope_builtin.lsp_outgoing_calls, { desc = "Go to outgoing calls" })
-map("n", "<leader>gy", telescope_builtin.lsp_type_definitions, { desc = "Go to type definition" })
+map("n", "<leader>gt", telescope_builtin.lsp_type_definitions, { desc = "Go to type definition" })
 map("n", "<leader>gr", telescope_builtin.lsp_references, { desc = "Find references" })
 map("n", "<leader>gs", telescope_builtin.lsp_document_symbols, { desc = "Show symbols in current buffer" })
 map("n", "<leader>gS", telescope_builtin.lsp_dynamic_workspace_symbols, { desc = "Show dynamic workspace symbols" })
