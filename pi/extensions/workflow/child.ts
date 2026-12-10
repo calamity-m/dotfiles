@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { check } from "./definitions.ts";
 import type { Job } from "./runner.ts";
+import { rpc, type Approve } from "./child-rpc.ts";
 const local = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 export async function finalText(file: string) {
   let pending = "",
@@ -48,7 +49,7 @@ export async function finalText(file: string) {
   check(text.trim(), "Empty final assistant text");
   return text;
 }
-export async function execute(job: Job, command = "pi") {
+export async function execute(job: Job, { command = "pi", approve }: { command?: string; approve?: Approve } = {}) {
   const { dir, node, signal } = job,
     session = join(dir, "sessions"),
     log = join(dir, "events.jsonl");
@@ -59,8 +60,7 @@ export async function execute(job: Job, command = "pi") {
   mkdirSync(session, { mode: 0o700 });
   const args = [
     "--mode",
-    "json",
-    "-p",
+    "rpc",
     "--session-dir",
     session,
     "--model",
@@ -78,7 +78,6 @@ export async function execute(job: Job, command = "pi") {
   const fds: number[] = [];
   try {
     for (const [file, flag] of [
-      ["input.md", "r"],
       ["events.jsonl", "wx"],
       ["stderr.log", "wx+"],
     ])
@@ -98,24 +97,38 @@ export async function execute(job: Job, command = "pi") {
           skillHash: node.skillHash,
         }),
       },
-      stdio: [...fds, "pipe", job.lockFd],
+      stdio: ["pipe", "pipe", fds[1], "pipe", job.lockFd],
     });
     const closed = new Promise<number | null>((resolve, reject) => {
       proc.once("error", reject);
       proc.once("close", resolve);
     });
-    const stop = () => proc.stdio[3]?.destroy();
+    const lifetime = new AbortController();
+    const stop = () => {
+      lifetime.abort();
+      proc.stdio[3]?.destroy();
+    };
+    // stdin can fail independently of the write callback when the child exits.
+    proc.stdin!.on("error", stop);
+    proc.once("exit", () => lifetime.abort());
     signal.addEventListener("abort", stop, { once: true });
     try {
       if (proc.pid) job.started(proc.pid);
+      const transport = rpc(proc.stdin!, proc.stdout!, fds[0], job.prompt,
+        AbortSignal.any([signal, lifetime.signal]), approve);
+      // Observe a protocol failure immediately, but still reap the worker before
+      // closing artifacts or releasing the run lock.
+      const result = await transport.then(() => undefined, (error) => { stop(); return { error }; });
       const code = await closed;
       signal.throwIfAborted();
       if (code !== 0) {
-        const size = fstatSync(fds[2]).size,
+        const size = fstatSync(fds[1]).size,
           b = Buffer.alloc(Math.min(size, 4096));
-        readSync(fds[2], b, 0, b.length, size - b.length);
-        throw Error(`Child exited ${code}: ${b.toString().trim()}. See ${dir}`);
+        readSync(fds[1], b, 0, b.length, size - b.length);
+        const diagnostic = [result && String(result.error), b.toString().trim()].filter(Boolean).join("\n");
+        throw Error(`Child exited ${code}: ${diagnostic}. See ${dir}`);
       }
+      if (result) throw result.error;
       return await finalText(log);
     } finally {
       signal.removeEventListener("abort", stop);

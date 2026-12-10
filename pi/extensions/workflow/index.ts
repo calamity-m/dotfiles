@@ -3,12 +3,14 @@ import {
   type ExtensionAPI,
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { check, discover, load, resolve } from "./definitions.ts";
 import { parse, usage } from "./commands.ts";
 import { create, isTerminal, loadState, runDir, runs } from "./state.ts";
 import { Runner } from "./runner.ts";
 import { execute } from "./child.ts";
+import { Dialogs } from "./dialogs.ts";
+import { showApproval } from "./approval-view.ts";
 import { browseRuns } from "./run-browser.ts";
 import type { State } from "./types.ts";
 
@@ -31,7 +33,8 @@ function describe(s: State, dir: string) {
 export default function workflow(pi: ExtensionAPI) {
   if (process.env.PI_WORKFLOW_CHILD === "1") return;
   const defs = join(getAgentDir(), "workflows"),
-    root = join(getAgentDir(), "workflow-runs");
+    root = join(getAgentDir(), "workflow-runs"),
+    dialogs = new Dialogs();
   let active: Runner | undefined,
     browser: { controller: AbortController; done: BrowserResult } | undefined,
     ended = false;
@@ -44,6 +47,7 @@ export default function workflow(pi: ExtensionAPI) {
   }
   pi.on("session_shutdown", async () => {
     ended = true;
+    dialogs.cancel();
     browser?.controller.abort();
     if (active && !active.closed) {
       active.stop("paused", true);
@@ -85,7 +89,7 @@ export default function workflow(pi: ExtensionAPI) {
         if (c.op === "status") {
           if (!c.id && ctx.mode === "tui") {
             check(!ended, "Session replaced");
-            check(!browser && !active?.dialog, "A workflow dialog is already open");
+            check(!browser && !active?.dialog && !dialogs.busy, "A workflow dialog is already open");
             const controller = new AbortController();
             const done = browseRuns(
               root,
@@ -122,6 +126,7 @@ export default function workflow(pi: ExtensionAPI) {
             !active.closed)
         ) {
           check(active && !active.closed, "No active run");
+          dialogs.cancel();
           active.stop(c.op === "pause" ? "paused" : "cancelled");
           return;
         }
@@ -134,13 +139,22 @@ export default function workflow(pi: ExtensionAPI) {
         check(id, "Specify a run ID");
         const dir = runDir(root, id);
         const runner = new Runner(dir, {
-          execute,
+          execute: (job) => execute(job, {
+            approve: ctx.hasUI ? (request, signal) => dialogs.run(signal, async (signal) => {
+              await closeBrowser();
+              if (ended || runner.closed || runner.s.status !== "active" || signal.aborted) return;
+              const answer = await showApproval(ctx,
+                `Workflow ${runner.s.graph.name} / ${runner.s.id} / ${job.node.id} / ${basename(job.dir)} · cwd ${job.cwd}`,
+                request, signal);
+              if (!ended && runner.s.status === "active" && !signal.aborted) return answer;
+            }) : undefined,
+          }),
           approve: ctx.hasUI
-            ? async (nodes, s, signal) => {
+            ? (nodes, s, signal) => dialogs.run(signal, async (signal) => {
                 // Never stack an approval prompt over the run browser.
                 await closeBrowser();
                 if (ended || signal.aborted) return;
-                return ctx.ui.select(
+                const answer = await ctx.ui.select(
                   "Authorize this batch?\n" +
                     nodes
                       .map(
@@ -151,9 +165,12 @@ export default function workflow(pi: ExtensionAPI) {
                   ["approve", "remain paused", "cancel"],
                   { signal },
                 );
-              }
+                if (answer !== "approve") dialogs.cancel();
+                return answer;
+              })
             : undefined,
           notify: (s, error) => {
+            if (s.status !== "active") dialogs.cancel();
             const records = Object.values(s.nodes);
             const complete = records.filter((n) => n.status === "succeeded").length;
             const skipped = records.filter((n) => n.status === "skipped").length;

@@ -5,10 +5,13 @@ import {
   mkdirSync,
   rmSync,
   writeFileSync,
+  readFileSync,
   existsSync,
   readdirSync,
   utimesSync,
+  symlinkSync,
 } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +24,7 @@ const h = registerHooks({
   resolve(id, c, next) {
     const modules = {
       "@earendil-works/pi-coding-agent": `export const getAgentDir=()=>${JSON.stringify(dir)}; export const getMarkdownTheme=()=>({});`,
-      "@earendil-works/pi-tui": 'export class Markdown { constructor(text) { this.text = text; } render() { return this.text.split("\\n"); } invalidate() {} } export const truncateToWidth = (text, width) => text.slice(0, width);',
+      "@earendil-works/pi-tui": 'export class Markdown { constructor(text) { this.text = text; } render() { return this.text.split("\\n"); } invalidate() {} } export class Text extends Markdown {} export const matchesKey = (data, key) => data === key; export const truncateToWidth = (text, width) => text.slice(0, width);',
     };
     return Object.hasOwn(modules, id)
       ? { url: `data:text/javascript,${encodeURIComponent(modules[id])}`, shortCircuit: true }
@@ -256,6 +259,131 @@ test("live run details preserve selection, preview a failed verdict, and offer a
   await events.session_shutdown();
   await browsing;
   assert(openSignal.aborted);
+});
+
+test("parent routes worker approval without stacking dialogs and cancels it on pause/cancel/shutdown", async (t) => {
+  parentMode(t);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  symlinkSync(new URL("./fixtures/workflow/fake-pi.mjs", import.meta.url).pathname, join(bin, "pi"));
+  const originalPath = process.env.PATH;
+  process.env.PATH = bin + ":" + originalPath;
+  t.after(() => { process.env.PATH = originalPath; });
+  const root = join(dir, "workflow-runs");
+  const wait = async (predicate) => {
+    for (let i = 0; i < 300; i++) {
+      if (predicate()) return;
+      await sleep(10);
+    }
+    assert.fail("Timed out waiting for workflow");
+  };
+  for (const action of ["allow", "deny", "pause", "cancel", "shutdown", "headless"]) {
+    writeFileSync(join(dir, "workflows/approval-test.ts"), `export default {name:"approval-test",nodes:[{id:"implement",instruction:{prompt:"approval"}}]}`);
+    const commands = {}, events = {}, messages = [];
+    extension({
+      on: (name, cb) => (events[name] = cb),
+      registerCommand: (name, cmd) => (commands[name] = cmd),
+      getThinkingLevel: () => "off", getActiveTools: () => [],
+    });
+    let view, finish, shown = false;
+    const ctx = { model: { provider: "p", id: "m" }, hasUI: action !== "headless", mode: "tui", cwd: dir,
+      getSystemPromptOptions: () => ({ skills: [] }),
+      ui: { notify: (msg) => messages.push(msg), setStatus() {},
+        custom: (build) => new Promise((resolve) => {
+          finish = resolve;
+          view = build({ terminal: { rows: 25 }, requestRender() {} }, { fg: (_, text) => text },
+            { matches: (data, binding) => binding === `tui.select.${data}` }, resolve);
+          shown = true;
+        }),
+      },
+    };
+    const old = new Set(readdirSync(root));
+    await commands.wf.handler("run approval-test -- task", ctx);
+    const id = readdirSync(root).find((id) => !old.has(id));
+    assert(id, messages.join("\n"));
+    const run = join(root, id), attempt = join(run, "implement/attempt-1");
+    if (action !== "headless") {
+      await wait(() => shown);
+      assert.match(view.render(150).join("\n"), /Workflow approval-test .* implement \/ attempt-1/);
+      await commands.wf.handler("status", ctx);
+      assert.match(messages.at(-1), /workflow dialog is already open/);
+      if (action === "allow") {
+        view.handleInput("down"); view.handleInput("down"); view.handleInput("confirm");
+      } else if (action === "deny") view.handleInput("cancel");
+      else if (action === "shutdown") await events.session_shutdown();
+      else await commands.wf.handler(action, ctx);
+    }
+    await wait(() => loadState(run).nodes.implement.status !== "running");
+    const state = loadState(run);
+    assert.equal(existsSync(join(dir, "executed")), action === "allow");
+    if (action === "allow") rmSync(join(dir, "executed"));
+    // A late UI completion after cancellation must never grant permission.
+    if (["pause", "cancel", "shutdown"].includes(action)) finish?.(1);
+    if (["allow", "deny", "headless", "pause"].includes(action))
+      assert.equal(state.nodes.implement.status, "succeeded");
+    else assert(["cancelled", "interrupted"].includes(state.nodes.implement.status));
+    assert(existsSync(join(attempt, "events.jsonl")));
+    await events.session_shutdown();
+  }
+});
+
+test("declining a launch gate cancels worker approvals queued behind it", async (t) => {
+  parentMode(t);
+  const bin = mkdtempSync(join(dir, "batch-bin-"));
+  symlinkSync(new URL("./fixtures/workflow/fake-pi.mjs", import.meta.url).pathname, join(bin, "pi"));
+  const originalPath = process.env.PATH;
+  process.env.PATH = bin + ":" + originalPath;
+  t.after(() => { process.env.PATH = originalPath; });
+  const root = join(dir, "workflow-runs");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(dir, "workflows/batch-test.ts"), `export default {name:"batch-test",maxConcurrency:2,nodes:[
+    {id:"implement",instruction:{prompt:"approval"}},
+    {id:"gate",approval:"manual",instruction:{prompt:"go"}}
+  ]}`);
+  const wait = async (predicate) => {
+    for (let i = 0; i < 300; i++) {
+      if (predicate()) return;
+      await sleep(10);
+    }
+    assert.fail("Timed out waiting for workflow");
+  };
+  for (const decision of ["remain paused", "cancel", "approve"]) {
+    const commands = {}, events = {};
+    extension({ on: (name, cb) => (events[name] = cb), registerCommand: (name, cmd) => (commands[name] = cmd),
+      getThinkingLevel: () => "off", getActiveTools: () => [] });
+    let answerGate, workerDialogs = 0;
+    const ctx = { model: { provider: "p", id: "m" }, hasUI: true, mode: "tui", cwd: dir,
+      getSystemPromptOptions: () => ({ skills: [] }), ui: {
+        notify() {}, setStatus() {},
+        select: (_, __, { signal }) => new Promise((resolve) => {
+          answerGate = resolve;
+          signal.addEventListener("abort", () => resolve(undefined), { once: true });
+        }),
+        custom: async (build) => {
+          workerDialogs++;
+          let result;
+          const view = build({ terminal: { rows: 25 }, requestRender() {} }, { fg: (_, text) => text },
+            { matches: (data, binding) => binding === `tui.select.${data}` }, (answer) => { result = answer; });
+          view.handleInput("down"); view.handleInput("down"); view.handleInput("confirm");
+          return result;
+        },
+      },
+    };
+    const old = new Set(readdirSync(root));
+    await commands.wf.handler("run batch-test -- task", ctx);
+    const run = join(root, readdirSync(root).find((id) => !old.has(id)));
+    const log = join(run, "implement/attempt-1/events.jsonl");
+    await wait(() => answerGate && existsSync(log) && readFileSync(log, "utf8").includes('"method":"select"'));
+    assert.equal(workerDialogs, 0, "Worker approval did not overlap the launch gate");
+    answerGate(decision);
+    await wait(() => loadState(run).nodes.implement.status !== "running");
+    assert.equal(workerDialogs, decision === "approve" ? 1 : 0);
+    assert.equal(existsSync(join(dir, "executed")), decision === "approve");
+    if (decision === "approve") rmSync(join(dir, "executed"));
+    if (decision === "remain paused") assert.equal(loadState(run).nodes.gate.attempts[0].decision, "pause");
+    if (decision === "cancel") assert.equal(loadState(run).nodes.gate.attempts[0].decision, "cancel");
+    await events.session_shutdown();
+  }
 });
 
 test("marked child cannot register /wf; bootstrap rejects unavailable parent-only tool", async (t) => {
