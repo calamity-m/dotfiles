@@ -50,8 +50,14 @@ Give the next reviewers a short Markdown handoff: what changed, commands run and
       instruction: { skill: "test-review" },
     },
     {
+      id: "comment-review",
+      dependsOn: ["precursor-review"],
+      instruction: { skill: "comment-review" },
+    },
+
+    {
       id: "vet",
-      dependsOn: ["bug-hunt", "security-review", "code-review", "test-review"],
+      dependsOn: ["bug-hunt", "security-review", "code-review", "test-review", "comment-review"],
       instruction: {
         prompt: `Judge the findings from the four reviewers against the original task and the actual diff. Vet the submitted claims; do not start another review or edit files. Group duplicates by underlying issue and keep their source reviewer names. Agreement between reviewers is not evidence.
 
