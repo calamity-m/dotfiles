@@ -1,12 +1,11 @@
 ---
 name: webapp-testing
 description: Test, verify, and debug local web applications, especially SPAs, with Python Playwright. Use for browser reconnaissance, UI regression checks, screenshots, and browser diagnostics, not application implementation.
-license: Complete terms in LICENSE.txt
 ---
 
 # Webapp testing
 
-Adapted from [Anthropic's webapp-testing skill](https://github.com/anthropics/skills/tree/b9e19e6f44773509fbdd7001d77ff41a49a486c1/skills/webapp-testing) at `b9e19e6f44773509fbdd7001d77ff41a49a486c1`. This adaptation replaces network-idle readiness, adds uv setup and optional CDP attachment, hardens server cleanup, and supplies bounded, configurable diagnostics and interaction examples. The upstream `static_html_automation.py` is replaced, not retained; serve HTML over HTTP for origin-correct behavior.
+Adapted from Anthropic's webapp-testing skill.
 
 ## Setup
 

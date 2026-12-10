@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 
@@ -171,6 +172,53 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.pids.read_text().splitlines()), 2)
         self.assert_clean()
+
+    def test_signal_during_process_creation_and_registration(self):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            for target in (1, 2):
+                for method in ("_execute_child", "__init__"):
+                    with self.subTest(sig=sig, launch=target, method=method):
+                        self.pids.unlink(missing_ok=True)
+                        number = port()
+                        # Inject after the OS child exists, both inside Popen and at its return boundary.
+                        harness = textwrap.dedent(f"""
+                            import os, runpy, signal, subprocess, sys
+                            helper = runpy.run_path({str(HELPER)!r})
+                            original = getattr(subprocess.Popen, {method!r})
+                            launches = 0
+                            def launch(self, *args, **kwargs):
+                                global launches
+                                original(self, *args, **kwargs)
+                                launches += 1
+                                with open({str(self.pids)!r}, 'a') as pids:
+                                    pids.write(str(self.pid) + '\\n')
+                                if launches == {target}:
+                                    os.kill(os.getpid(), {int(sig)})
+                            setattr(subprocess.Popen, {method!r}, launch)
+                            sys.exit(helper['main'](sys.argv[1:]))
+                        """)
+                        log = Path(self.temp.name) / "interruption.log"
+                        try:
+                            with log.open("w") as output:
+                                result = subprocess.run([
+                                    sys.executable, "-c", harness,
+                                    "--server", "exec " + server(number), "--port", str(number),
+                                    "--", sys.executable, "-c", "import time;time.sleep(60)",
+                                ], stdout=output, stderr=subprocess.STDOUT, timeout=10)
+                            self.assertEqual(result.returncode, 128 + sig, log.read_text())
+                            self.assertIn(f"Interrupted by signal {sig}", log.read_text())
+                            self.assertEqual(len(self.pids.read_text().splitlines()), target)
+                            self.assert_clean()
+                            with socket.socket() as sock:
+                                self.assertNotEqual(sock.connect_ex(("127.0.0.1", number)), 0, "Server port leaked")
+                        finally:
+                            # Keep a broken helper from leaving the deliberately injected children behind.
+                            if self.pids.exists():
+                                for pid in map(int, self.pids.read_text().splitlines()):
+                                    try:
+                                        os.killpg(pid, signal.SIGKILL)
+                                    except ProcessLookupError:
+                                        pass
 
     def test_signal_during_startup_and_verification(self):
         for sig in (signal.SIGINT, signal.SIGTERM):

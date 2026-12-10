@@ -19,8 +19,29 @@ class Interrupted(BaseException):
         self.signum = signum
 
 
-def interrupt(signum, _frame):
-    raise Interrupted(signum)
+class Interruptions:
+    def __init__(self):
+        self.deferred = False
+        self.pending = None
+
+    def __call__(self, signum, _frame):
+        if self.deferred:
+            if self.pending is None:
+                self.pending = signum
+        else:
+            raise Interrupted(signum)
+
+    def start(self, processes, *args, **kwargs):
+        # Popen can create a child before returning; register it before honoring signals.
+        self.deferred = True
+        try:
+            process = subprocess.Popen(*args, start_new_session=True, **kwargs)
+            processes.append(process)
+        finally:
+            self.deferred = False
+            if self.pending is not None:
+                raise Interrupted(self.pending)
+        return process
 
 
 def listening(port):
@@ -96,19 +117,18 @@ def main(argv=None):
         parser.error("--timeout must be finite and positive")
 
     processes = []
-    previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    interruptions = Interruptions()
+    previous = {sig: signal.signal(sig, interruptions) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         for port in args.port:
             if listening(port):
                 raise RuntimeError(f"Port {port} is already occupied; target the existing server directly")
         for server, port in zip(args.server, args.port):
             print(f"Starting server on port {port}: {server}", flush=True)
-            process = subprocess.Popen(server, shell=True, start_new_session=True)
-            processes.append(process)
+            process = interruptions.start(processes, server, shell=True)
             wait_ready(process, port, args.timeout)
         print(f"Servers listening; running: {command!r}", flush=True)
-        verification = subprocess.Popen(command, start_new_session=True)
-        processes.append(verification)
+        verification = interruptions.start(processes, command)
         code = verification.wait()
         return code if code >= 0 else 128 - code
     except Interrupted as exc:

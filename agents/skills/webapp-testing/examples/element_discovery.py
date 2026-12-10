@@ -14,7 +14,10 @@ def discover(page, output, _args):
                 "tag": element.evaluate("element => element.tagName.toLowerCase()"),
                 "role": element.get_attribute("role"),
                 "label": element.get_attribute("aria-label"),
-                "text": element.inner_text()[:200],
+                "text": element.evaluate("""element => (
+                    (element.namespaceURI === "http://www.w3.org/1999/xhtml"
+                        ? element.innerText : element.textContent) || ""
+                ).slice(0, 200)"""),
                 "test_id": element.get_attribute("data-testid"),
                 "input_type": element.get_attribute("type"),
             })
