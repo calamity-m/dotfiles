@@ -37,7 +37,7 @@ place() {
     [[ $width != - ]] && niri msg action set-column-width "$width"
 }
 
-place term  1 -   '^Alacritty$'               '.'
+place term  1 -   '^kitty$'               '.'
 place web   1 -   '^app\.zen_browser\.zen$'   '.'
 place chat  1 50% '^discord$'                 'Discord$'   # skip the updater splash
 place chat  2 50% '^spotify$'                 '.'

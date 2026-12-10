@@ -14,7 +14,7 @@ workspace "games"
 // --- Startup placement ---
 // at-startup=true: only applies to windows opened in the first ~60s after login.
 window-rule {
-    match at-startup=true app-id="^Alacritty$"
+    match at-startup=true app-id="^kitty$"
     open-on-workspace "term"
     open-maximized true
 }
