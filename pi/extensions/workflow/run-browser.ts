@@ -8,6 +8,7 @@ import { safe } from "./definitions.ts";
 import { loadState, runDir, runs } from "./state.ts";
 import type { State } from "./types.ts";
 import type { DetailRow } from "./run-detail.ts";
+import { activityReport, activitySummary, readActivity } from "./activity.ts";
 
 const historyLimit = 20;
 const reportLimit = 64 * 1024;
@@ -88,14 +89,28 @@ function stepReport(dir: string, s: State, id: string) {
   return [diagnostic, report].filter(Boolean).join("\n\n");
 }
 
-function runDetail(s: State, id: string, busy: boolean) {
+function attemptDir(dir: string, s: State, id: string) {
+  const attempt = s.nodes[id].attempts.at(-1);
+  if (safe(id) && attempt && Number.isSafeInteger(attempt.number) && attempt.number > 0) {
+    return join(dir, id, `attempt-${attempt.number}`);
+  }
+}
+
+export function runningDetail(dir: string, s: State, id: string) {
+  const attempt = attemptDir(dir, s, id);
+  if (s.nodes[id].status !== "running" || !attempt) return;
+  const { activity, warning } = readActivity(attempt);
+  return activity ? `${warning ? "Log preview · " : ""}${activitySummary(activity)}` : warning;
+}
+
+function runDetail(dir: string, s: State, id: string, busy: boolean) {
   const rows: DetailRow<Choice>[] = s.graph.nodes.map(({ id: step, dependsOn }) => {
     const record = s.nodes[step];
     const waiting = dependsOn.filter((dep) => s.nodes[dep].status !== "succeeded");
     const detail = record.skipReason ?? record.verdict ?? (waiting.length ? `waiting for ${waiting.join(", ")}` : undefined);
     return {
       id: `step:${step}`,
-      label: `${step}: ${record.status}${detail ? ` (${detail})` : ""}`,
+      label: `${step}: ${record.status}${detail ? ` (${detail})` : ""}${record.status === "running" ? ` · ${runningDetail(dir, s, step) ?? "Starting worker"}` : ""}`,
       value: { step },
     };
   });
@@ -146,7 +161,7 @@ export async function browseRuns(
     if (!run) return;
     const dir = runDir(root, run.id);
     const { showRunDetail } = await import("./run-detail.ts");
-    const readDetail = () => runDetail(loadState(dir), run.id, current().busy);
+    const readDetail = () => runDetail(dir, loadState(dir), run.id, current().busy);
     let lastSelected: string | undefined;
     while (!signal.aborted) {
       const selected = await showRunDetail(ctx, readDetail, lastSelected, signal);
@@ -156,11 +171,18 @@ export async function browseRuns(
       lastSelected = selected.id;
       const { step } = selected.value;
       const s = loadState(dir);
-      const report = stepReport(dir, s, step);
+      const live = s.nodes[step].status === "running";
+      let report = stepReport(dir, s, step);
+      const readReport = () => {
+        const current = loadState(dir);
+        const attempt = attemptDir(dir, current, step);
+        report = [attempt && activityReport(attempt, current.nodes[step].status), stepReport(dir, current, step)].filter(Boolean).join("\n\n");
+        return report;
+      };
       const { previewReport } = await import("./report-view.ts");
       if (signal.aborted) return;
       const title = `${s.graph.name} / ${step}`;
-      const insert = await previewReport(ctx, title, report, signal);
+      const insert = await previewReport(ctx, title, live ? readReport : report, signal);
       if (insert && !signal.aborted) {
         const draft = ctx.ui.getEditorText();
         ctx.ui.setEditorText(`${draft ? draft + "\n\n" : ""}## Workflow report: ${title}\n\n${report}`);

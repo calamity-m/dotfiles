@@ -17,12 +17,16 @@ export async function rpc(
   prompt: string,
   signal: AbortSignal,
   approve?: Approve,
+  observe?: (event: unknown) => void,
 ) {
   let accepted = false, settled = false, ending = false;
   const pending = new AbortController();
   const requests = new Set<string>();
   const alive = AbortSignal.any([signal, pending.signal]);
-  const log = (record: object) => writeSync(logFd, JSON.stringify(record) + "\n");
+  const log = (record: object) => {
+    writeSync(logFd, JSON.stringify(record) + "\n");
+    observe?.(record);
+  };
   const send = (record: object) => new Promise<void>((resolve, reject) => {
     input.write(JSON.stringify(record) + "\n", (error) => error ? reject(error) : resolve());
   });

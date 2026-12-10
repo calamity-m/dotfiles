@@ -22,6 +22,8 @@ function record(command) {
     if (input === "hang") {
       process.on("SIGTERM", () => {});
       writeFileSync("worker.pid", String(process.pid));
+      emit({ type: "tool_execution_start", toolCallId: "checks", toolName: "bash", args: { command: "npm test" } });
+      emit({ type: "tool_execution_update", toolCallId: "checks", toolName: "bash", partialResult: { content: [{ type: "text", text: "Tests still running" }] } });
       setInterval(() => {}, 10000);
     } else if (input.startsWith("approval") || ["confirm", "editor", "input", "exit-pending", "duplicate"].includes(input)) {
       writeFileSync("worker.pid", String(process.pid));

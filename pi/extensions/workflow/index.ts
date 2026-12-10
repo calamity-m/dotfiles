@@ -11,7 +11,7 @@ import { Runner } from "./runner.ts";
 import { execute } from "./child.ts";
 import { Dialogs } from "./dialogs.ts";
 import { showApproval } from "./approval-view.ts";
-import { browseRuns } from "./run-browser.ts";
+import { browseRuns, runningDetail } from "./run-browser.ts";
 import type { State } from "./types.ts";
 
 type BrowserResult = ReturnType<typeof browseRuns>;
@@ -26,7 +26,12 @@ function describe(s: State, dir: string) {
           (id) => s.nodes[id].status !== "succeeded",
         );
       const detail = r.skipReason ?? r.verdict ?? (blocked.length ? `waiting for ${blocked.join(", ")}` : undefined);
-      return [`${n.id}: ${r.status}${detail ? ` (${detail})` : ""}`, r.attempts.at(-1)?.error, r.output && join(dir, r.output)].filter(Boolean).join(" ");
+      const attempt = r.attempts.at(-1);
+      return [
+        [`${n.id}: ${r.status}${detail ? ` (${detail})` : ""}`, attempt?.error, r.output && join(dir, r.output)].filter(Boolean).join(" "),
+        runningDetail(dir, s, n.id),
+        r.status === "running" && attempt && `Logs: ${join(dir, n.id, `attempt-${attempt.number}`)}`,
+      ].filter(Boolean).join("\n  ");
     }),
   ].join("\n");
 }
@@ -174,9 +179,10 @@ export default function workflow(pi: ExtensionAPI) {
             const records = Object.values(s.nodes);
             const complete = records.filter((n) => n.status === "succeeded").length;
             const skipped = records.filter((n) => n.status === "skipped").length;
+            const running = s.graph.nodes.filter((n) => s.nodes[n.id].status === "running").map((n) => n.id);
             ctx.ui.setStatus(
               "wf",
-              `${s.graph.name}: ${s.status} (${complete}/${records.length}${skipped ? `, ${skipped} skipped` : ""})`,
+              `${s.graph.name}: ${s.status} (${complete}/${records.length}${skipped ? `, ${skipped} skipped` : ""})${running.length ? ` · running: ${running.join(", ")}` : ""}`,
             );
             if (error || s.status !== "active") {
               tell(error || (ctx.mode === "tui"

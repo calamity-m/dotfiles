@@ -18,13 +18,14 @@ import { join } from "node:path";
 import { parse } from "../extensions/workflow/commands.ts";
 import bootstrap from "../extensions/workflow/child-bootstrap.ts";
 import { create, loadState, save } from "../extensions/workflow/state.ts";
+import { ActivityTracker } from "../extensions/workflow/activity.ts";
 const dir = mkdtempSync(join(tmpdir(), "wf-extension-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 const h = registerHooks({
   resolve(id, c, next) {
     const modules = {
       "@earendil-works/pi-coding-agent": `export const getAgentDir=()=>${JSON.stringify(dir)}; export const getMarkdownTheme=()=>({});`,
-      "@earendil-works/pi-tui": 'export class Markdown { constructor(text) { this.text = text; } render() { return this.text.split("\\n"); } invalidate() {} } export class Text extends Markdown {} export const matchesKey = (data, key) => data === key; export const truncateToWidth = (text, width) => text.slice(0, width);',
+      "@earendil-works/pi-tui": 'export class Markdown { constructor(text) { this.text = text; } render() { return this.text.split("\\n"); } setText(text) { this.text = text; } invalidate() {} } export class Text extends Markdown {} export const matchesKey = (data, key) => data === key; export const visibleWidth = (text) => text.length; export const truncateToWidth = (text, width) => text.slice(0, width);',
     };
     return Object.hasOwn(modules, id)
       ? { url: `data:text/javascript,${encodeURIComponent(modules[id])}`, shortCircuit: true }
@@ -41,6 +42,17 @@ function parentMode(t) {
     else process.env.PI_WORKFLOW_CHILD = prev;
   });
 }
+function renderFramed(view, width) {
+  const lines = view.render(width);
+  assert.equal(lines[0], `╭${"─".repeat(width - 2)}╮`);
+  assert.equal(lines.at(-1), `╰${"─".repeat(width - 2)}╯`);
+  for (const line of lines.slice(1, -1)) {
+    assert.equal(line.length, width);
+    assert(line.startsWith("│ ") && line.endsWith(" │"));
+  }
+  return lines.slice(1, -1).map((line) => line.slice(2, -2).trimEnd()).join("\n");
+}
+
 test("command grammar preserves multiline task and rejects surplus arguments/unsafe IDs", () => {
   assert.deepEqual(parse("run demo --approve-each -- a\n-- second"), {
     op: "run",
@@ -174,7 +186,7 @@ test("live run details preserve selection, preview a failed verdict, and offer a
           closed = true;
           result = value;
         });
-        const render = () => view.render(120).join("\n");
+        const render = () => renderFramed(view, 120);
         if (render().includes("Live ·")) {
           assert.match(render(), /details: pending \(waiting for precursor\)/);
           assert.match(render(), /› precursor: failed/);
@@ -259,6 +271,91 @@ test("live run details preserve selection, preview a failed verdict, and offer a
   await events.session_shutdown();
   await browsing;
   assert(openSignal.aborted);
+});
+
+test("running steps expose elapsed time and commands, live errors and the eventual report", async (t) => {
+  parentMode(t);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const root = join(dir, "workflow-runs");
+  const graph = { name: "live-implementation", maxConcurrency: 1, nodes: [
+    { id: "implement", dependsOn: [], instruction: { prompt: "go" }, model: "p/m", thinking: "low", tools: ["bash"] },
+  ] };
+  const id = create(root, graph, "Make progress visible", dir, false);
+  const run = join(root, id), attempt = join(run, "implement/attempt-1");
+  mkdirSync(attempt, { recursive: true });
+  const state = loadState(run);
+  state.nodes.implement = { status: "running", attempts: [{ number: 1 }] };
+  save(run, state);
+  const tracker = new ActivityTracker(Date.now() - 125000);
+  tracker.record({ type: "tool_execution_start", toolCallId: "check", toolName: "bash", args: { command: "npm test" } }, Date.now() - 10000);
+  const snapshot = () => writeFileSync(join(attempt, "activity.json"), JSON.stringify(tracker.value));
+  snapshot();
+  const commands = {}, messages = [];
+  extension({ on() {}, registerCommand: (name, cmd) => (commands[name] = cmd), getThinkingLevel: () => "low", getActiveTools: () => [] });
+  let dialog = 0, redraws = 0, draft = "";
+  const ctx = { mode: "tui", hasUI: true, cwd: dir, ui: {
+    notify: (msg) => messages.push(msg),
+    select: async (_, choices) => choices.find((choice) => choice.includes("live-implementation")),
+    getEditorText: () => draft, setEditorText: (text) => { draft = text; },
+    custom: async (build) => {
+      let result;
+      const view = build({ terminal: { rows: 35 }, requestRender: () => redraws++ }, { fg: (_, text) => text },
+        { matches: (data, binding) => binding === `tui.select.${data}` }, (value) => { result = value; });
+      const render = () => renderFramed(view, 150);
+      if (dialog++ === 0) {
+        assert.match(render(), /implement: running · 2m \d+s elapsed · bash: npm test/);
+        view.handleInput("confirm");
+      } else {
+        assert.match(render(), /Status: running/);
+        assert.match(render(), /Tool: bash: npm test/);
+        assert.match(render(), /last event \d+s ago/);
+        tracker.record({ type: "tool_execution_end", toolCallId: "check", toolName: "bash", isError: true,
+          result: { content: [{ type: "text", text: "sandbox escalation denied; command was not executed" }] } }, Date.now());
+        snapshot();
+        t.mock.timers.tick(1000);
+        assert.match(render(), /ERROR bash: npm test — sandbox escalation denied/);
+        assert(!render().includes("Tool: bash"));
+        writeFileSync(join(attempt, "output.md"), "Completed with a verification limitation.");
+        state.status = "succeeded";
+        state.nodes.implement.status = "succeeded";
+        save(run, state);
+        t.mock.timers.tick(1000);
+        assert.match(render(), /Status: succeeded/);
+        assert.match(render(), /Completed with a verification limitation/);
+        view.handleInput("i");
+      }
+      return result;
+    },
+  } };
+  await commands.wf.handler("status " + id, ctx);
+  assert.match(messages.at(-1), /bash: npm test · last event/);
+  assert.match(messages.at(-1), /2m \d+s elapsed/);
+  assert(messages.at(-1).includes(attempt));
+  await commands.wf.handler("status", ctx);
+  assert.equal(dialog, 2);
+  assert.match(draft, /Workflow report: live-implementation \/ implement/);
+  assert.match(draft, /Completed with a verification limitation/);
+  const before = redraws;
+  t.mock.timers.tick(5000);
+  assert.equal(redraws, before, "both live views dispose their timers");
+});
+
+test("live report cancellation stops refreshes even when the step remains running", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { previewReport } = await import("../extensions/workflow/report-view.ts");
+  assert.equal(await previewReport({}, "implement", () => assert.fail("Aborted preview opened"), AbortSignal.abort()), false);
+  const ctl = new AbortController();
+  let reads = 0, redraws = 0;
+  const ctx = { ui: { custom: (build) => new Promise((resolve) => {
+    const view = build({ terminal: { rows: 15 }, requestRender: () => redraws++ }, { fg: (_, text) => text }, {}, resolve);
+    assert.match(view.render(100).join("\n"), /Live · 1s/);
+    t.mock.timers.tick(1000);
+    ctl.abort();
+  }) } };
+  assert.equal(await previewReport(ctx, "implement", () => `Update ${++reads}`, ctl.signal), false);
+  const before = { reads, redraws };
+  t.mock.timers.tick(5000);
+  assert.deepEqual({ reads, redraws }, before);
 });
 
 test("parent routes worker approval without stacking dialogs and cancels it on pause/cancel/shutdown", async (t) => {

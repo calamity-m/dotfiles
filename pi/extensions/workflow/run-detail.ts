@@ -1,5 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { frame } from "./frame.ts";
 
 export type DetailRow<T> = { id: string; label: string; value: T };
 type Detail<T> = { title: string; context: string[]; rows: DetailRow<T>[] };
@@ -16,7 +16,7 @@ export async function showRunDetail<T>(
       let detail: Detail<T> | undefined;
       let selected = lastSelected;
       let start = 0;
-      const page = () => Math.max(1, Math.min(16, tui.terminal.rows - 8));
+      const page = () => Math.max(1, Math.min(16, tui.terminal.rows - 10));
       function refresh() {
         try {
           detail = read();
@@ -48,13 +48,13 @@ export async function showRunDetail<T>(
           start = Math.min(start, Math.max(0, rows.length - size));
           const window = rows.slice(start, start + size);
           const position = rows.length > size ? ` · ${start + 1}–${start + window.length}/${rows.length}` : "";
-          return [
+          return frame([
             theme.fg("accent", detail?.title ?? "Workflow status unavailable"),
             ...(detail?.context ?? ["Could not read this run. Retrying…"]).map((line) => theme.fg("dim", line)),
             "",
             ...window.map((row) => row.id === selected ? theme.fg("accent", `› ${row.label}`) : `  ${row.label}`),
             theme.fg("dim", `Live · 1s${position} · ↑/↓ move · Enter select · Esc back`),
-          ].map((line) => truncateToWidth(line, width));
+          ], width, theme);
         },
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel")) return done(undefined);

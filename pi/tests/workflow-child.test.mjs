@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { execute, finalText } from "../extensions/workflow/child.ts";
+import { readActivity } from "../extensions/workflow/activity.ts";
 const path = (f) => new URL(f, import.meta.url).pathname;
 const fake = path("./fixtures/workflow/fake-pi.mjs");
 function fixture(t, input) {
@@ -43,7 +44,27 @@ test("child submits RPC prompt and stores private transcript, LF-only parsing pr
   assert(readFileSync(join(job.dir, "events.jsonl"), "utf8").includes(prompt));
 });
 test("nonzero exit includes diagnostic", async (t) => {
-  await assert.rejects(run(fixture(t, "fail")), /fixture diagnostic/);
+  const job = fixture(t, "fail");
+  await assert.rejects(run(job), /fixture diagnostic/);
+  assert(readActivity(job.dir).activity.finishedAt);
+});
+test("activity is readable during a blocked worker and flushed when cancellation reaps it", async (t) => {
+  const job = fixture(t, "hang");
+  const running = run(job);
+  const rejected = assert.rejects(running);
+  t.after(() => job.ctl.abort());
+  for (let i = 0; i < 300; i++) {
+    const activity = readActivity(job.dir).activity;
+    if (activity?.tools[0]?.label === "bash: npm test") break;
+    await sleep(10);
+  }
+  const activity = readActivity(job.dir).activity;
+  assert.equal(activity.tools[0].label, "bash: npm test");
+  assert.equal(activity.tools[0].output, "Tests still running");
+  assert.equal(activity.finishedAt, undefined);
+  job.ctl.abort();
+  await rejected;
+  assert(readActivity(job.dir).activity.finishedAt >= activity.startedAt);
 });
 test("RPC settlement may precede the prompt acknowledgement", async (t) => {
   assert.equal(await run(fixture(t, "settle-before-ack")), "settle-before-ack");

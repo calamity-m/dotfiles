@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { check } from "./definitions.ts";
 import type { Job } from "./runner.ts";
 import { rpc, type Approve } from "./child-rpc.ts";
+import { trackActivity } from "./activity.ts";
 const local = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 export async function finalText(file: string) {
   let pending = "",
@@ -76,6 +77,7 @@ export async function execute(job: Job, { command = "pi", approve }: { command?:
   ];
   if (node.skillFile) args.push("--no-skills", "--skill", node.skillFile);
   const fds: number[] = [];
+  const activity = trackActivity(dir);
   try {
     for (const [file, flag] of [
       ["events.jsonl", "wx"],
@@ -115,7 +117,7 @@ export async function execute(job: Job, { command = "pi", approve }: { command?:
     try {
       if (proc.pid) job.started(proc.pid);
       const transport = rpc(proc.stdin!, proc.stdout!, fds[0], job.prompt,
-        AbortSignal.any([signal, lifetime.signal]), approve);
+        AbortSignal.any([signal, lifetime.signal]), approve, activity.record);
       // Observe a protocol failure immediately, but still reap the worker before
       // closing artifacts or releasing the run lock.
       const result = await transport.then(() => undefined, (error) => { stop(); return { error }; });
@@ -136,6 +138,7 @@ export async function execute(job: Job, { command = "pi", approve }: { command?:
       await closed;
     }
   } finally {
+    activity.close();
     fds.forEach((fd) => closeSync(fd));
   }
 }

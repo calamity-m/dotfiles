@@ -1,38 +1,60 @@
 import { getMarkdownTheme, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Markdown, truncateToWidth } from "@earendil-works/pi-tui";
+import { Markdown } from "@earendil-works/pi-tui";
+import { frame, frameInset } from "./frame.ts";
 
 export async function previewReport(
   ctx: ExtensionCommandContext,
   title: string,
-  report: string,
+  report: string | (() => string),
   signal: AbortSignal,
 ) {
-  let cancel: (() => void) | undefined;
+  if (signal.aborted) return false;
+  let cleanup: (() => void) | undefined;
   try {
     return await ctx.ui.custom<boolean>((tui, theme, keys, done) => {
-      const markdown = new Markdown(report || "No report or failure diagnostic saved for this step yet.", 1, 0, getMarkdownTheme());
+      let current = "";
+      const markdown = new Markdown("", 1, 0, getMarkdownTheme());
+      const refresh = () => {
+        try {
+          current = typeof report === "function" ? report() : report;
+        } catch (e) {
+          current = `Could not read step activity: ${e.message}`;
+        }
+        markdown.setText(current || "No report or failure diagnostic saved for this step yet.");
+      };
+      refresh();
       let offset = 0;
       let lastOffset = 0;
-      const page = () => Math.max(1, Math.min(20, tui.terminal.rows - 6));
-      cancel = () => done(false);
+      const page = () => Math.max(1, Math.min(20, tui.terminal.rows - 8));
+      const cancel = () => done(false);
       signal.addEventListener("abort", cancel, { once: true });
+      const timer = typeof report === "function" ? setInterval(() => {
+        refresh();
+        tui.requestRender();
+      }, 1_000) : undefined;
+      timer?.unref();
+      cleanup = () => {
+        if (timer) clearInterval(timer);
+        signal.removeEventListener("abort", cancel);
+      };
       return {
         render(width) {
-          const lines = markdown.render(width);
+          const lines = markdown.render(Math.max(1, width - frameInset));
           lastOffset = Math.max(0, lines.length - page());
           offset = Math.min(offset, lastOffset);
           const end = Math.min(offset + page(), lines.length);
           const position = lastOffset ? `  ${offset + 1}–${end}/${lines.length}` : "";
-          const help = report ? "i: insert into draft · Esc: back" : "Esc: back";
-          return [
-            truncateToWidth(theme.fg("accent", title + position), width),
+          const live = typeof report === "function" ? "Live · 1s · " : "";
+          const help = live + (current ? "i: insert into draft · Esc: back" : "Esc: back");
+          return frame([
+            theme.fg("accent", title + position),
             ...lines.slice(offset, end),
-            truncateToWidth(theme.fg("dim", lastOffset ? `↑/↓ or PgUp/PgDn · ${help}` : help), width),
-          ];
+            theme.fg("dim", lastOffset ? `↑/↓ or PgUp/PgDn · ${help}` : help),
+          ], width, theme);
         },
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel")) return done(false);
-          if (data === "i" && report) return done(true);
+          if (data === "i" && current) return done(true);
           const delta = keys.matches(data, "tui.select.up") ? -1
             : keys.matches(data, "tui.select.down") ? 1
             : keys.matches(data, "tui.select.pageUp") ? -page()
@@ -46,9 +68,10 @@ export async function previewReport(
         invalidate() {
           markdown.invalidate();
         },
+        dispose: () => cleanup?.(),
       };
     }, { overlay: true, overlayOptions: { width: "90%" } });
   } finally {
-    if (cancel) signal.removeEventListener("abort", cancel);
+    cleanup?.();
   }
 }
