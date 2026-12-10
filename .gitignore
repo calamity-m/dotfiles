@@ -24,6 +24,7 @@ nvim.log
 # Agents
 .pi
 .claude
+.agents
 
 # Wallpaper-generated Zellij theme
 /zellij/themes/noctalia.kdl
