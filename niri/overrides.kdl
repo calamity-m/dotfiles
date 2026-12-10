@@ -38,6 +38,7 @@ window-rule {
 
 binds {
     // --- Applications ---
+    Mod+Return hotkey-overlay-title="Open Terminal: Kitty" { spawn "kitty"; }
     Mod+B hotkey-overlay-title="Open Browser: Zen" { spawn "flatpak" "run" "app.zen_browser.zen"; }
     Mod+Space hotkey-overlay-title="Open Launcher: Vicinae" { spawn "~/.local/bin/vicinae" "toggle"; }
 

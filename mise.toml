@@ -4,6 +4,8 @@
 "~/.bashrc.d" = { source = "profile" }
 "~/.config/peanutbutter" = { source = "peanutbutter" }
 "~/.config/zellij" = { source = "zellij" }
+"~/.config/kitty/kitty.conf" = { source = "kitty/kitty.conf" }
+"~/.config/kitty/quick-access-terminal.conf" = { source = "kitty/quick-access-terminal.conf" }
 "~/.config/nvim" = { source = "nvim" }
 "~/.vscode/launch.json" = { source = "vscode/launch.json" }
 "~/.config/niri/overrides.kdl" = { source = "niri/overrides.kdl" }
@@ -40,7 +42,7 @@ helm = "latest"
 java = "lts"
 lazygit = "latest"
 maven = "latest"
-neovim = "nightly"
+neovim = "latest"
 node = "24.21.0"
 npm = "12.2.0"
 pi = "latest"
