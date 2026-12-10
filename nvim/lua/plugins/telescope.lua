@@ -90,7 +90,6 @@ end
 local map = vim.keymap.set
 
 map("n", "<leader>fF", find_files_with_ignored, { desc = "Telescope find all files" })
-map("n", "<leader>F", builtin.find_files, { desc = "Telescope find files" })
 map("n", "<leader>fb", builtin.buffers, { desc = "Telescope buffers" })
 map("n", "<leader>fh", builtin.help_tags, { desc = "Telescope help tags" })
 
