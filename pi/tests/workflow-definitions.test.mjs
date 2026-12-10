@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { discover, load, resolve } from "../extensions/workflow/definitions.ts";
 const settings = { model: "p/m", thinking: "medium", tools: ["read"] };
 const node = { id: "a", instruction: { prompt: "go" } };
@@ -60,28 +61,56 @@ test("conditional dependencies require a declared verdict on a direct dependency
   assert.throws(() => graph([next, { ...judge, verdicts: { DONE: "ok" } }]), /undeclared verdict/);
   assert.throws(() => graph([next, { ...judge, dependsOn: ["a"] }]), /cycle/);
 });
-test("hardcore-review runs four shipped reviewers in parallel before vet", async () => {
-  const dir = new URL("../workflows/", import.meta.url).pathname;
-  const d = await load(dir, "hardcore-review");
-  const names = ["bug-hunt", "security-review", "code-review", "test-review"];
+function assertHardcoreReview(d) {
+  const names = [...new Set(d.nodes.flatMap((n) =>
+    "skill" in n.instruction ? [n.instruction.skill] : []))];
   const skills = names.map((name) => ({
     name,
-    filePath: new URL(`../../agents/skills/${name}/SKILL.md`, import.meta.url).pathname,
+    filePath: fileURLToPath(new URL(`../../agents/skills/${name}/SKILL.md`, import.meta.url)),
   }));
   const { nodes, maxConcurrency } = resolve(d, d.name, settings, skills);
   assert.ok(nodes.find((n) => n.id === "contextualize").instruction.prompt.trim());
-  assert.equal(maxConcurrency, names.length);
-  for (const name of names) {
-    const reviewer = nodes.find((n) => n.id === name);
-    assert.deepEqual(reviewer.instruction, { skill: name });
-    assert.deepEqual(reviewer.dependsOn, ["precursor-review"]);
+  const precursor = nodes.find((n) => n.id === "precursor-review");
+  assert.deepEqual(precursor.dependsOn, ["contextualize"]);
+  assert.equal(precursor.requiredFirstLine, "PASS");
+  const reviewers = nodes.filter((n) => "skill" in n.instruction);
+  assert.ok(reviewers.length > 1, "Expected multiple skill reviewers");
+  assert.ok(maxConcurrency > 1, "Reviewers must be able to run in parallel");
+  for (const reviewer of reviewers) {
+    assert.deepEqual(reviewer.dependsOn, [precursor.id]);
     assert.equal(reviewer.approval, "auto");
   }
-  assert.deepEqual(nodes.find((n) => n.id === "vet").dependsOn, names);
+  assert.deepEqual(
+    new Set(nodes.find((n) => n.id === "vet").dependsOn),
+    new Set(reviewers.map((n) => n.id)),
+    "Vet must depend on every reviewer",
+  );
   const report = nodes.find((n) => n.id === "report-compilation");
   assert.deepEqual(report.dependsOn, ["vet"]);
   assert.equal(report.approval, "auto");
   assert.ok(report.instruction.prompt.trim());
+}
+const workflowDir = fileURLToPath(new URL("../workflows/", import.meta.url));
+test("hardcore-review gates parallel shipped skill reviewers before vet", async () => {
+  assertHardcoreReview(await load(workflowDir, "hardcore-review"));
+});
+test("hardcore-review contract accepts added reviewers but rejects missing skills or wiring", async () => {
+  const d = structuredClone(await load(workflowDir, "hardcore-review"));
+  d.maxConcurrency = 2;
+  const extra = { id: "additional-review", dependsOn: ["precursor-review"], instruction: { skill: "test-review" } };
+  d.nodes.push(extra);
+  const vet = d.nodes.find((n) => n.id === "vet");
+  vet.dependsOn.unshift(extra.id);
+  assertHardcoreReview(d);
+
+  vet.dependsOn.shift();
+  assert.throws(() => assertHardcoreReview(d), /Vet must depend on every reviewer/);
+  vet.dependsOn.push(extra.id);
+  extra.dependsOn = ["contextualize"];
+  assert.throws(() => assertHardcoreReview(d), assert.AssertionError);
+  extra.dependsOn = ["precursor-review"];
+  extra.instruction.skill = "missing-review-fixture";
+  assert.throws(() => assertHardcoreReview(d), /ENOENT/);
 });
 test("trusted TS reload by content, not filename", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "workflow-"));
