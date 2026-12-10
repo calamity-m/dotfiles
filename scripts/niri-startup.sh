@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Launch desktop apps at niri startup and lay them out:
-#   term:  Alacritty (maximized)
+#   term:  kitty (maximized)
 #   web:   Zen (maximized)
 #   chat:  Discord | Spotify   (halves)
 #   games: Steam   | Heroic    (halves)
@@ -11,7 +11,7 @@ TIMEOUT=120
 
 run() { setsid -f "$@" >/dev/null 2>&1; }
 
-run alacritty
+run kitty
 run flatpak run app.zen_browser.zen
 run flatpak run com.discordapp.Discord
 run flatpak run com.spotify.Client
@@ -37,7 +37,7 @@ place() {
     [[ $width != - ]] && niri msg action set-column-width "$width"
 }
 
-place term  1 -   '^kitty$'               '.'
+place term  1 -   '^kitty$'                   '.'
 place web   1 -   '^app\.zen_browser\.zen$'   '.'
 place chat  1 50% '^discord$'                 'Discord$'   # skip the updater splash
 place chat  2 50% '^spotify$'                 '.'
