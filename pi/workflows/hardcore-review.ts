@@ -54,12 +54,11 @@ Give the next reviewers a short Markdown handoff: what changed, commands run and
       dependsOn: ["precursor-review"],
       instruction: { skill: "comment-review" },
     },
-
     {
       id: "vet",
       dependsOn: ["bug-hunt", "security-review", "code-review", "test-review", "comment-review"],
       instruction: {
-        prompt: `Judge the findings from the four reviewers against the original task and the actual diff. Vet the submitted claims; do not start another review or edit files. Group duplicates by underlying issue and keep their source reviewer names. Agreement between reviewers is not evidence.
+        prompt: `Judge the findings from the five reviewers against the original task and the actual diff. Vet the submitted claims; do not start another review or edit files. Group duplicates by underlying issue and keep their source reviewer names. Agreement between reviewers is not evidence.
 
 For each distinct claim, inspect the cited code and enough surrounding context to decide it. Look for evidence that would overturn it: a guard on the caller's path, a default that differs from the one assumed, or a test that covers the exact case. For behavior claims, verify that the stated condition can occur and leads to the claimed consequence. For design, documentation, or complexity claims, verify the specific mismatch or maintenance cost. For test coverage claims, check whether existing tests actually exercise the cited path and assert the expected result. A confirmed gap is not by itself a defect in the implementation. Use repository evidence; do not build exploits or probe live services.
 
