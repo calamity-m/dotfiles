@@ -1,7 +1,7 @@
 local cmp = require("blink.cmp")
 
--- Build rust fuzzy matcher before setup
-cmp.build():pwait()
+-- The Rust fuzzy matcher is built when blink.cmp is installed or updated,
+-- see the PackChanged hook in plugins.lua.
 
 -- Setup blink.cmp
 cmp.setup({

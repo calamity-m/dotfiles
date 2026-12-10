@@ -9,6 +9,16 @@ vim.api.nvim_create_autocmd("PackChanged", {
 			-- Downloads a prebuilt binary, or falls back to cargo build
 			require("fff.download").download_or_build_binary()
 		end
+		if name == "blink.cmp" and (kind == "install" or kind == "update") then
+			if not ev.data.active then
+				-- blink.cmp requires blink.lib, which also isn't loaded yet on install.
+				vim.cmd.packadd("blink.lib")
+				vim.cmd.packadd("blink.cmp")
+			end
+			-- Compiles the Rust fuzzy matcher with cargo, which takes a minute or two.
+			-- Until it exists, blink.cmp falls back to its Lua matcher with a warning.
+			require("blink.cmp").build():pwait()
+		end
 	end,
 })
 
