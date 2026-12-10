@@ -1,5 +1,10 @@
 {
   "syncClaudeAiSkills": false,
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "model": "opus",
   "enabledPlugins": {
     "rust-analyzer-lsp@claude-plugins-official": true
   },
@@ -8,10 +13,5 @@
       "effortLevel": "xhigh"
     }
   },
-  "theme": "dark",
-  "model": "sonnet",
-  "attribution": {
-    "commit": "",
-    "pr": ""
-  }
+  "theme": "dark"
 }
