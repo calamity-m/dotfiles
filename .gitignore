@@ -27,3 +27,6 @@ nvim.log
 
 # Wallpaper-generated Zellij theme
 /zellij/themes/noctalia.kdl
+
+# Python bytecode
+__pycache__/

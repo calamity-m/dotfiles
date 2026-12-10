@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Webapp testing fixture</title>
+<body><h1>Local test app</h1><div id="root">Loading</div>
+<script>
+console.log("fixture boot");
+fetch("/missing");
+fetch("/api/error");
+fetch("/broken").catch(() => {});
+setTimeout(() => {
+  document.querySelector("#root").innerHTML =
+    '<section data-testid="app-ready"><button type="button">Save</button><p id="status"></p>' +
+    '<a href="/next">Next</a><span data-testid="session"></span></section>';
+  document.querySelector('[data-testid="session"]').textContent =
+    localStorage.getItem('sentinel') === 'keep' && document.cookie.includes('sentinel=keep') ? 'Session available' : 'No session';
+  document.querySelector('a').onclick = event => {
+    event.preventDefault(); history.pushState({}, '', '/next');
+    document.querySelector('#status').textContent = 'Next page';
+  };
+  document.querySelector("button").onclick = () => { document.querySelector("#status").textContent = "Saved"; };
+  console.log("fixture ready");
+  setTimeout(() => { throw new Error("fixture page error"); }, 0);
+}, 150);
+</script></body></html>
