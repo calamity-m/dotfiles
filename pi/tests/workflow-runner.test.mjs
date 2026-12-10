@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Runner } from "../extensions/workflow/runner.ts";
@@ -10,7 +10,8 @@ import {
   loadState,
   save,
 } from "../extensions/workflow/state.ts";
-import { resolve } from "../extensions/workflow/definitions.ts";
+import { hash, resolve } from "../extensions/workflow/definitions.ts";
+const digest = hash("demo");
 const step = () => new Promise((r) => setImmediate(r));
 function fixture(t, nodes, each = false, limit = 3, overrides = {}) {
   const root = mkdtempSync(join(tmpdir(), "wf-"));
@@ -22,13 +23,14 @@ function fixture(t, nodes, each = false, limit = 3, overrides = {}) {
       nodes: nodes.map(([id, ...dependsOn]) => ({
         id,
         dependsOn,
-        instruction: { prompt: "inspect" },
+        ...("run" in (overrides[id] ?? {}) ? {} : { instruction: { prompt: "inspect" } }),
         ...overrides[id],
       })),
     },
     "demo",
     { model: "p/m", thinking: "off", tools: [] },
     [],
+    digest,
   );
   return join(root, create(root, graph, "TASK", root, each));
 }
@@ -222,6 +224,185 @@ test("shutdown interrupts active attempts and preserves queued approvals", async
   assert.equal(next.s.nodes.a.attempts.length, 1);
   assert.equal(next.s.status, "blocked");
 });
+test("callbacks run without an agent and hand off verified direct dependency reports", async (t) => {
+  const calls = [];
+  const cwd = process.cwd();
+  let dir;
+  const callbacks = {
+    source: { run: () => "READY\nsource report", verdicts: { READY: "ok", OTHER: "ok" } },
+    skip: { run: () => assert.fail("skipped callback ran"), when: { source: "source", verdict: "OTHER" } },
+    local: { async run(ctx) {
+      await step();
+      assert.equal(process.cwd(), cwd);
+      assert.equal(ctx.cwd, join(dir, ".."));
+      assert.equal(ctx.task, "TASK");
+      assert.deepEqual(ctx.inputs, { source: "READY\nsource report" });
+      assert(!ctx.signal.aborted);
+      return "PASS\nlocal report";
+    }, requiredFirstLine: "PASS" },
+  };
+  dir = fixture(t, [["source"], ["local", "source"], ["skip", "source"]], false, 3, callbacks);
+  const runner = new Runner(dir, {
+    execute: () => assert.fail("agent executor called in callback-only run"),
+    callback: (name, node, context) => {
+      assert.equal(name, "demo");
+      assert.deepEqual(node.callback, { definitionHash: digest });
+      calls.push(node.id);
+      return callbacks[node.id].run(context);
+    },
+  });
+  runner.start();
+  await runner.done;
+  assert.equal(runner.s.status, "succeeded");
+  assert.deepEqual(calls, ["source", "local"]);
+  assert.equal(runner.s.nodes.skip.status, "skipped");
+  const attempt = join(dir, "local/attempt-1");
+  assert.deepEqual(readdirSync(attempt).sort(), ["input.md", "output.md"]);
+  assert.equal(readFileSync(join(attempt, "input.md"), "utf8"), "# Original task\nTASK\n\n# Dependency: source\nREADY\nsource report");
+  assert.equal(readFileSync(join(attempt, "output.md"), "utf8"), "PASS\nlocal report");
+  assert.deepEqual(runner.s.nodes.local.attempts, [{ number: 1, outputHash: hash("PASS\nlocal report") }]);
+});
+
+test("pausing and resuming a mixed run does not replay a completed callback", async (t) => {
+  const calls = [];
+  let release;
+  const dir = fixture(t, [["source"], ["inspect", "source"], ["final", "inspect"]], false, 1, {
+    source: { run() {} }, final: { run() {} },
+  });
+  const ports = {
+    execute: async ({ node, prompt }) => {
+      calls.push(node.id);
+      assert.match(prompt, /Dependency: source\nlocal report/);
+      return "agent report";
+    },
+    callback: (_, node, { inputs }) => {
+      calls.push(node.id);
+      if (node.id === "source") return new Promise((ok) => { release = ok; });
+      assert.deepEqual(inputs, { inspect: "agent report" });
+      return "final report";
+    },
+  };
+  const first = new Runner(dir, ports);
+  first.start();
+  await step();
+  first.stop("paused");
+  release("local report");
+  await first.done;
+  assert.deepEqual(calls, ["source"]);
+  assert.equal(first.s.nodes.source.status, "succeeded");
+  assert.equal(first.s.nodes.final.status, "pending");
+
+  const next = new Runner(dir, ports);
+  next.start();
+  await next.done;
+  assert.deepEqual(calls, ["source", "inspect", "final"]);
+  assert.equal(next.s.status, "succeeded");
+});
+
+test("callback dependencies are hash-checked before the callback port is called", async (t) => {
+  const dir = fixture(t, [["source"], ["local", "source"]], false, 1, {
+    local: { run() {}, approval: "manual" },
+  });
+  const first = new Runner(dir, { execute: async () => "original" });
+  first.start();
+  await first.done;
+  assert.equal(first.s.nodes.local.status, "awaiting-approval");
+
+  writeFileSync(join(dir, first.s.nodes.source.output), "edited");
+  let calls = 0;
+  const resume = new Runner(dir, {
+    approve: async () => "approve",
+    callback: () => { calls++; return "unexpected"; },
+  });
+  resume.start();
+  await resume.done;
+  assert.equal(calls, 0);
+  assert.match(resume.s.nodes.local.attempts[0].error, /Changed output: source/);
+});
+
+test("invalid or failed callback reports require an explicit retry", async (t) => {
+  for (const [callback, error, saved] of [
+    [() => " \n ", /Empty final text/],
+    [() => ({ text: "not a string" }), /Expected final text to be a string/],
+    [() => { throw Error("thrown"); }, /thrown/],
+    [async () => { throw Error("rejected"); }, /rejected/],
+    [() => "FAIL\nreview", /Review gate did not return/, "FAIL\nreview"],
+  ]) {
+    const dir = fixture(t, [["local"]], false, 1, { local: { run() {}, requiredFirstLine: "PASS" } });
+    let calls = 0;
+    const ports = {
+      callback: () => ++calls === 1 ? callback() : "PASS",
+    };
+    const first = new Runner(dir, ports);
+    first.start();
+    await first.done;
+    const failed = first.s.nodes.local;
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.output, undefined);
+    assert.equal(failed.attempts[0].outputHash, undefined);
+    assert.match(failed.attempts[0].error, error);
+    const report = join(dir, "local/attempt-1/output.md");
+    if (saved) assert.equal(readFileSync(report, "utf8"), saved);
+    else assert(!existsSync(report));
+
+    const resume = new Runner(dir, ports);
+    resume.start();
+    await resume.done;
+    assert.equal(resume.s.status, "blocked");
+    assert.equal(calls, 1);
+
+    const retry = new Runner(dir, ports);
+    retry.start("local");
+    await retry.done;
+    assert.equal(calls, 2);
+    assert.equal(retry.s.status, "succeeded");
+    assert.equal(retry.s.nodes.local.attempts[1].number, 2);
+  }
+});
+
+test("cancel signals running callbacks and discards even a late successful report", async (t) => {
+  const dir = fixture(t, [["local"]], false, 1, { local: { run() {} } });
+  let signal;
+  const r = new Runner(dir, {
+    callback: (_, __, ctx) => {
+      signal = ctx.signal;
+      return new Promise((ok) => signal.addEventListener("abort", () => ok("too late"), { once: true }));
+    },
+  });
+  r.start();
+  await step();
+  r.stop("cancelled");
+  await r.done;
+  assert(signal.aborted);
+  const record = loadState(dir).nodes.local;
+  assert.equal(record.status, "cancelled");
+  assert.equal(record.output, undefined);
+  assert.equal(record.attempts[0].outputHash, undefined);
+  assert(!existsSync(join(dir, "local/attempt-1/output.md")));
+});
+
+test("orphaned callbacks without worker identity become interrupted until explicitly retried", async (t) => {
+  const dir = fixture(t, [["local"]], false, 1, { local: { run() {} } });
+  const state = loadState(dir);
+  state.nodes.local = { status: "running", attempts: [{ number: 1 }] };
+  save(dir, state);
+  let calls = 0;
+  const ports = { callback: () => { calls++; return "successful retry"; } };
+  const resume = new Runner(dir, ports);
+  resume.start();
+  await resume.done;
+  assert.equal(calls, 0);
+  assert.equal(resume.s.nodes.local.status, "interrupted");
+  assert.match(resume.s.nodes.local.attempts[0].error, /inspect side effects before retry/);
+
+  const retry = new Runner(dir, ports);
+  retry.start("local");
+  await retry.done;
+  assert.equal(calls, 1);
+  assert.equal(retry.s.status, "succeeded");
+  assert.equal(retry.s.nodes.local.attempts[1].number, 2);
+});
+
 test("failed input validation or output commit never records success", async (t) => {
   const dir = fixture(t, [["a"], ["b", "a"]]);
   const r = new Runner(dir, {

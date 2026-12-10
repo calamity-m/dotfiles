@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import type { Graph, Settings, WorkflowDefinition } from "./types.ts";
+import type { Graph, Resolved, Settings, WorkflowDefinition } from "./types.ts";
 
 export function check(value: unknown, message: string): asserts value {
   if (!value) throw Error(message);
@@ -25,12 +25,15 @@ export function discover(dir: string) {
     throw e;
   }
 }
-export async function load(dir: string, name: string) {
+export async function load(dir: string, name: string, expectedHash?: string) {
   check(discover(dir).includes(name), `Unknown workflow: ${name}`);
   const file = join(dir, name + ".ts");
-  return (
-    await import(pathToFileURL(file).href + "?v=" + hash(readFileSync(file)))
-  ).default;
+  const definitionHash = hash(readFileSync(file));
+  // Best-effort drift check: the importer reads the path separately.
+  check(expectedHash === undefined || definitionHash === expectedHash,
+    `Workflow definition changed: ${file}`);
+  const { default: definition } = await import(pathToFileURL(file).href + "?v=" + definitionHash);
+  return { definition: definition as WorkflowDefinition, definitionHash };
 }
 const nonempty = (v: unknown) => typeof v === "string" && !!v.trim();
 const list = (v: unknown): v is string[] =>
@@ -40,6 +43,7 @@ export function resolve(
   name: string,
   defaults: Settings,
   skills: { name: string; filePath: string }[],
+  definitionHash?: string,
 ): Graph {
   check(
     safe(name) && d?.name === name,
@@ -57,22 +61,22 @@ export function resolve(
   );
   const unresolved = d.nodes.filter(
     (n) =>
-      typeof n?.instruction?.unresolved === "string" &&
+      n?.run === undefined && typeof n?.instruction?.unresolved === "string" &&
       n.instruction.unresolved.trim(),
   );
   if (unresolved.length)
     throw Error(
       "Unresolved instructions:\n" +
         unresolved
-          .map((n) => `${n.id}: ${n.instruction.unresolved}`)
+          .map((n) => `${n.id}: ${n.instruction?.unresolved}`)
           .join("\n"),
     );
-  const ids = new Set(d.nodes.map((n) => n.id));
+  const ids = new Set(d.nodes.map((n) => n?.id));
   check(
     ids.size === d.nodes.length && [...ids].every(safe),
     "Duplicate or unsafe node ID",
   );
-  const nodes = d.nodes.map((n) => {
+  const nodes = d.nodes.map((n): Resolved => {
     const dependsOn = n.dependsOn === undefined ? [] : n.dependsOn;
     check(
       list(dependsOn) && dependsOn.every((id) => ids.has(id) && id !== n.id),
@@ -104,6 +108,24 @@ export function resolve(
         `${n.id}: when must refer to a direct dependency and declare a verdict`,
       );
     }
+    const shared = {
+      id: n.id,
+      dependsOn,
+      approval: n.approval ?? ("auto" as const),
+      requiredFirstLine: n.requiredFirstLine,
+      verdicts: n.verdicts,
+      when: n.when,
+    };
+    check((n.instruction === undefined) !== (n.run === undefined),
+      `${n.id}: expected exactly one of instruction or run`);
+    if (n.run !== undefined) {
+      check(typeof n.run === "function", `${n.id}: run must be a function`);
+      check(n.model === undefined && n.thinking === undefined && n.tools === undefined,
+        `${n.id}: model, thinking, and tools are agent-only`);
+      check(typeof definitionHash === "string" && /^[a-f0-9]{64}$/.test(definitionHash),
+        `${n.id}: callback requires a workflow definition hash`);
+      return { ...shared, callback: { definitionHash } };
+    }
     const i = n.instruction;
     check(
       i &&
@@ -130,13 +152,8 @@ export function resolve(
     );
     check(list(tools), `${n.id}: invalid tools`);
     return {
-      id: n.id,
+      ...shared,
       instruction: i,
-      dependsOn,
-      approval: n.approval ?? "auto",
-      requiredFirstLine: n.requiredFirstLine,
-      verdicts: n.verdicts,
-      when: n.when,
       model,
       thinking,
       tools,
@@ -161,7 +178,7 @@ export function resolve(
     description: d.description,
     maxConcurrency,
     nodes: nodes.map((n) => {
-      if (!("skill" in n.instruction)) return n;
+      if ("callback" in n || !("skill" in n.instruction)) return n;
       const skill = n.instruction.skill;
       check(/^[\w-]+$/.test(skill), `Invalid skill name: ${skill}`);
       const matches = skills.filter((s) => s.name === skill);

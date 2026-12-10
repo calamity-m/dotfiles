@@ -12,7 +12,7 @@ import { execute } from "./child.ts";
 import { Dialogs } from "./dialogs.ts";
 import { showApproval } from "./approval-view.ts";
 import { browseRuns, runningDetail } from "./run-browser.ts";
-import type { State } from "./types.ts";
+import type { State, WorkflowCallback } from "./types.ts";
 
 type BrowserResult = ReturnType<typeof browseRuns>;
 type Command = ReturnType<typeof parse> | NonNullable<Awaited<BrowserResult>>;
@@ -29,8 +29,8 @@ function describe(s: State, dir: string) {
       const attempt = r.attempts.at(-1);
       return [
         [`${n.id}: ${r.status}${detail ? ` (${detail})` : ""}`, attempt?.error, r.output && join(dir, r.output)].filter(Boolean).join(" "),
-        runningDetail(dir, s, n.id),
-        r.status === "running" && attempt && `Logs: ${join(dir, n.id, `attempt-${attempt.number}`)}`,
+        runningDetail(dir, s, n),
+        !("callback" in n) && r.status === "running" && attempt && `Logs: ${join(dir, n.id, `attempt-${attempt.number}`)}`,
       ].filter(Boolean).join("\n  ");
     }),
   ].join("\n");
@@ -69,13 +69,10 @@ export default function workflow(pi: ExtensionAPI) {
           thinking: pi.getThinkingLevel(),
           tools: pi.getActiveTools(),
         };
-        const definition = async (name: string) =>
-          resolve(
-            await load(defs, name),
-            name,
-            settings,
-            ctx.getSystemPromptOptions().skills ?? [],
-          );
+        const definition = async (name: string) => {
+          const { definition, definitionHash } = await load(defs, name);
+          return resolve(definition, name, settings, ctx.getSystemPromptOptions().skills ?? [], definitionHash);
+        };
         if (c.op === "list") {
           const lines = [];
           for (const name of discover(defs)) {
@@ -144,6 +141,22 @@ export default function workflow(pi: ExtensionAPI) {
         check(id, "Specify a run ID");
         const dir = runDir(root, id);
         const runner = new Runner(dir, {
+          callback: async (name, node, context) => {
+            let run: WorkflowCallback | undefined;
+            try {
+              const { definitionHash } = node.callback;
+              check(definitionHash, "Missing saved workflow definition hash");
+              const { definition } = await load(defs, name, definitionHash);
+              check(definition?.name === name && Array.isArray(definition.nodes), "Invalid workflow definition");
+              const matches = definition.nodes.filter((n) => n?.id === node.id);
+              run = matches[0]?.run;
+              check(matches.length === 1 && typeof run === "function", `Missing or invalid run for node ${node.id}`);
+            } catch (e) {
+              throw Error(`Cannot load callback ${name}/${node.id}: ${e}. Restore the original definition or start a new run.`);
+            }
+            context.signal.throwIfAborted();
+            return run(context);
+          },
           execute: (job) => execute(job, {
             approve: ctx.hasUI ? (request, signal) => dialogs.run(signal, async (signal) => {
               await closeBrowser();
@@ -163,8 +176,13 @@ export default function workflow(pi: ExtensionAPI) {
                   "Authorize this batch?\n" +
                     nodes
                       .map(
-                        (n) =>
-                          `${n.id}: ${n.model}, ${n.thinking}, tools [${n.tools.join(", ")}]\ninputs: ${n.dependsOn.map((id) => join(dir, s.nodes[id].output!)).join(", ") || "(task only)"}`,
+                        (n) => {
+                          const kind = "callback" in n
+                            ? `local TypeScript · cwd ${s.cwd}`
+                            : `${n.model}, ${n.thinking}, tools [${n.tools.join(", ")}]`;
+                          const inputs = n.dependsOn.map((id) => join(dir, s.nodes[id].output!)).join(", ");
+                          return `${n.id}: ${kind}\ninputs: ${inputs || "(task only)"}`;
+                        },
                       )
                       .join("\n"),
                   ["approve", "remain paused", "cancel"],

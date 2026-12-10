@@ -1,9 +1,9 @@
 import { safe, check } from "./definitions.ts";
 export const usage =
-  "/wf [run NAME [--approve-each] -- TASK | status [RUN] | resume RUN | retry RUN NODE | pause | cancel [RUN]]";
+  "/wf [list | run NAME [--approve-each] -- TASK | status [RUN] | resume RUN | retry RUN NODE | pause | cancel [RUN]]";
 export function parse(args: string) {
   const raw = args.trim();
-  if (!raw) return { op: "list" };
+  if (!raw || raw === "list") return { op: "list" };
   const run = /^run\s+(\S+)\s+(?:(--approve-each)\s+)?--\s([\s\S]+)$/.exec(
     args.trimStart(),
   );

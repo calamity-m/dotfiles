@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { discover, load, resolve } from "../extensions/workflow/definitions.ts";
+import { discover, hash, load, resolve } from "../extensions/workflow/definitions.ts";
 const settings = { model: "p/m", thinking: "medium", tools: ["read"] };
 const node = { id: "a", instruction: { prompt: "go" } };
 const graph = (nodes, options = {}) =>
@@ -61,6 +61,59 @@ test("conditional dependencies require a declared verdict on a direct dependency
   assert.throws(() => graph([next, { ...judge, verdicts: { DONE: "ok" } }]), /undeclared verdict/);
   assert.throws(() => graph([next, { ...judge, dependsOn: ["a"] }]), /cycle/);
 });
+test("callbacks resolve without agent settings or execution and persist only their reference", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-definition-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "demo.ts");
+  const source = `export default { name: "demo", nodes: [
+    { id: "inspect", verdicts: { READY: "ok" }, run() { throw Error("not during resolution"); } },
+    { id: "prepare", dependsOn: ["inspect"], approval: "manual",
+      when: { source: "inspect", verdict: "READY" }, requiredFirstLine: "OK",
+      async run() { throw Error("not during resolution"); } },
+  ] }`;
+  writeFileSync(file, source);
+  const { definition, definitionHash } = await load(dir, "demo");
+  assert.equal(definitionHash, hash(source));
+  const graph = resolve(definition, "demo", { model: "", thinking: "off", tools: [] }, [], definitionHash);
+  for (const n of graph.nodes) {
+    assert.deepEqual(n.callback, { definitionHash });
+    for (const key of ["instruction", "run", "model", "thinking", "tools", "skillFile"])
+      assert(!Object.hasOwn(n, key), key);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(graph)).nodes, [
+    { id: "inspect", dependsOn: [], approval: "auto", verdicts: { READY: "ok" }, callback: { definitionHash } },
+    { id: "prepare", dependsOn: ["inspect"], approval: "manual", requiredFirstLine: "OK",
+      when: { source: "inspect", verdict: "READY" }, callback: { definitionHash } },
+  ]);
+
+  writeFileSync(file, 'throw Error("imported changed file");');
+  await assert.rejects(load(dir, "demo", definitionHash), /Workflow definition changed/);
+  await assert.rejects(load(dir, "demo"), /imported changed file/);
+});
+
+test("callback validation rejects mixed dispatch and invalid shared settings", () => {
+  const callback = { id: "local", run: () => "READY" };
+  const verify = (nodes, digest = hash("demo")) =>
+    resolve({ name: "demo", nodes }, "demo", settings, [], digest);
+  for (const [n, error] of [
+    [{ id: "local" }, /exactly one/],
+    [{ ...callback, instruction: { prompt: "go" } }, /exactly one/],
+    [{ ...callback, run: "go" }, /run must be a function/],
+    [{ ...callback, run: null }, /run must be a function/],
+    [{ ...callback, model: "p/m" }, /agent-only/],
+    [{ ...callback, thinking: "off" }, /agent-only/],
+    [{ ...callback, tools: [] }, /agent-only/],
+    [{ ...callback, approval: "yes" }, /invalid approval/],
+    [{ ...callback, requiredFirstLine: "A\nB" }, /single-line/],
+    [{ ...callback, requiredFirstLine: "A", verdicts: { A: "ok" } }, /invalid verdicts/],
+    [{ ...callback, when: { source: "other", verdict: "READY" } }, /direct dependency/],
+  ]) assert.throws(() => verify([n]), error);
+  assert.throws(() => verify([callback], "invalid"), /definition hash/);
+  assert.throws(() => verify([
+    { ...callback, dependsOn: ["a"], when: { source: "a", verdict: "READY" } }, node,
+  ]), /undeclared verdict/);
+});
+
 function assertHardcoreReview(d) {
   const names = [...new Set(d.nodes.flatMap((n) =>
     "skill" in n.instruction ? [n.instruction.skill] : []))];
@@ -92,10 +145,10 @@ function assertHardcoreReview(d) {
 }
 const workflowDir = fileURLToPath(new URL("../workflows/", import.meta.url));
 test("hardcore-review gates parallel shipped skill reviewers before vet", async () => {
-  assertHardcoreReview(await load(workflowDir, "hardcore-review"));
+  assertHardcoreReview((await load(workflowDir, "hardcore-review")).definition);
 });
 test("hardcore-review contract accepts added reviewers but rejects missing skills or wiring", async () => {
-  const d = structuredClone(await load(workflowDir, "hardcore-review"));
+  const d = structuredClone((await load(workflowDir, "hardcore-review")).definition);
   d.maxConcurrency = 2;
   const extra = { id: "additional-review", dependsOn: ["precursor-review"], instruction: { skill: "test-review" } };
   d.nodes.push(extra);
@@ -120,7 +173,7 @@ test("trusted TS reload by content, not filename", async (t) => {
       join(dir, "demo.ts"),
       `const value: string = '${v}'; export default value;`,
     );
-    assert.equal(await load(dir, "demo"), v);
+    assert.equal((await load(dir, "demo")).definition, v);
   }
   assert.deepEqual(discover(dir), ["demo"]);
   await assert.rejects(load(dir, "../demo"));

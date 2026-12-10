@@ -6,12 +6,13 @@ import { stripVTControlCharacters } from "node:util";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { safe } from "./definitions.ts";
 import { loadState, runDir, runs } from "./state.ts";
-import type { State } from "./types.ts";
+import type { Resolved, State } from "./types.ts";
 import type { DetailRow } from "./run-detail.ts";
 import { activityReport, activitySummary, readActivity } from "./activity.ts";
 
 const historyLimit = 20;
 const reportLimit = 64 * 1024;
+const runningCallback = "Running local TypeScript";
 type Action = { op: "resume" | "retry"; id: string; node?: string };
 type Choice = { step: string } | { action: Action };
 
@@ -96,21 +97,24 @@ function attemptDir(dir: string, s: State, id: string) {
   }
 }
 
-export function runningDetail(dir: string, s: State, id: string) {
-  const attempt = attemptDir(dir, s, id);
-  if (s.nodes[id].status !== "running" || !attempt) return;
+export function runningDetail(dir: string, s: State, node: Resolved) {
+  if (s.nodes[node.id].status !== "running") return;
+  if ("callback" in node) return runningCallback;
+  const attempt = attemptDir(dir, s, node.id);
+  if (!attempt) return;
   const { activity, warning } = readActivity(attempt);
   return activity ? `${warning ? "Log preview · " : ""}${activitySummary(activity)}` : warning;
 }
 
 function runDetail(dir: string, s: State, id: string, busy: boolean) {
-  const rows: DetailRow<Choice>[] = s.graph.nodes.map(({ id: step, dependsOn }) => {
+  const rows: DetailRow<Choice>[] = s.graph.nodes.map((node) => {
+    const { id: step, dependsOn } = node;
     const record = s.nodes[step];
     const waiting = dependsOn.filter((dep) => s.nodes[dep].status !== "succeeded");
     const detail = record.skipReason ?? record.verdict ?? (waiting.length ? `waiting for ${waiting.join(", ")}` : undefined);
     return {
       id: `step:${step}`,
-      label: `${step}: ${record.status}${detail ? ` (${detail})` : ""}${record.status === "running" ? ` · ${runningDetail(dir, s, step) ?? "Starting worker"}` : ""}`,
+      label: `${step}: ${record.status}${detail ? ` (${detail})` : ""}${record.status === "running" ? ` · ${runningDetail(dir, s, node) ?? "Starting worker"}` : ""}`,
       value: { step },
     };
   });
@@ -172,11 +176,16 @@ export async function browseRuns(
       const { step } = selected.value;
       const s = loadState(dir);
       const live = s.nodes[step].status === "running";
+      const callback = s.graph.nodes.some((node) => node.id === step && "callback" in node);
       let report = stepReport(dir, s, step);
       const readReport = () => {
         const current = loadState(dir);
-        const attempt = attemptDir(dir, current, step);
-        report = [attempt && activityReport(attempt, current.nodes[step].status), stepReport(dir, current, step)].filter(Boolean).join("\n\n");
+        const status = current.nodes[step].status;
+        const attempt = !callback && attemptDir(dir, current, step);
+        const activity = callback
+          ? (status === "running" ? runningCallback : undefined)
+          : attempt && activityReport(attempt, status);
+        report = [activity, stepReport(dir, current, step)].filter(Boolean).join("\n\n");
         return report;
       };
       const { previewReport } = await import("./report-view.ts");

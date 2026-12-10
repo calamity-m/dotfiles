@@ -2,27 +2,43 @@ export type Instruction =
   | { skill: string; prompt?: never; unresolved?: never }
   | { prompt: string; skill?: never; unresolved?: never }
   | { unresolved: string; skill?: never; prompt?: never };
-export type WorkflowNode = {
+export type CallbackContext = Readonly<{
+  cwd: string;
+  task: string;
+  inputs: Readonly<Record<string, string>>;
+  signal: AbortSignal;
+}>;
+export type WorkflowCallback = (ctx: CallbackContext) => string | Promise<string>;
+
+type Schedule = {
   id: string;
   dependsOn?: string[];
-  instruction: Instruction;
   approval?: "auto" | "manual";
   requiredFirstLine?: string;
   verdicts?: Record<string, "ok" | "incomplete">;
   when?: { source: string; verdict: string };
-  model?: string;
-  thinking?: string;
-  tools?: string[];
 };
+export type Settings = { model: string; thinking: string; tools: string[] };
+export type WorkflowNode = Schedule & (
+  | (Partial<Settings> & { instruction: Instruction; run?: never })
+  | { run: WorkflowCallback; instruction?: never; model?: never; thinking?: never; tools?: never }
+);
 export type WorkflowDefinition = {
   name: string;
   description?: string;
   maxConcurrency?: number;
   nodes: WorkflowNode[];
 };
-export type Settings = { model: string; thinking: string; tools: string[] };
-export type Resolved = WorkflowNode &
-  Settings & { dependsOn: string[]; skillFile?: string; skillHash?: string };
+type ResolvedSchedule = Schedule & { dependsOn: string[]; approval: "auto" | "manual" };
+export type ResolvedAgent = ResolvedSchedule & Settings & {
+  instruction: Instruction;
+  skillFile?: string;
+  skillHash?: string;
+};
+export type ResolvedCallback = ResolvedSchedule & {
+  callback: { definitionHash: string };
+};
+export type Resolved = ResolvedAgent | ResolvedCallback;
 export type Graph = Omit<WorkflowDefinition, "nodes"> & {
   maxConcurrency: number;
   nodes: Resolved[];

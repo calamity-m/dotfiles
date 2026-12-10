@@ -11,12 +11,14 @@ import {
   save,
 } from "./state.ts";
 import { hash, check } from "./definitions.ts";
-import type { State, Resolved } from "./types.ts";
+import type {
+  CallbackContext, Resolved, ResolvedAgent, ResolvedCallback, State,
+} from "./types.ts";
 
 export type Job = {
   dir: string;
   cwd: string;
-  node: Resolved;
+  node: ResolvedAgent;
   prompt: string;
   signal: AbortSignal;
   lockFd: number;
@@ -24,6 +26,7 @@ export type Job = {
 };
 export type Ports = {
   execute: (job: Job) => Promise<string>;
+  callback?: (name: string, node: ResolvedCallback, ctx: CallbackContext) => string | Promise<string>;
   approve?: (
     nodes: Resolved[],
     s: State,
@@ -261,40 +264,51 @@ export class Runner {
       .then(async () => {
         c.signal.throwIfAborted();
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        if (n.skillFile)
-          check(
-            hash(readFileSync(n.skillFile)) === n.skillHash,
-            `Skill changed: ${n.skillFile}; start a new run`,
-          );
-        const instruction =
-          "prompt" in n.instruction
+        let instruction: string[] = [];
+        if (!("callback" in n)) {
+          if (n.skillFile)
+            check(
+              hash(readFileSync(n.skillFile)) === n.skillHash,
+              `Skill changed: ${n.skillFile}; start a new run`,
+            );
+          instruction = ["prompt" in n.instruction
             ? `# Instruction\n${n.instruction.prompt}`
-            : `/skill:${n.instruction.skill} `;
+            : `/skill:${n.instruction.skill} `];
+        }
+        const inputs = Object.freeze(Object.fromEntries(
+          n.dependsOn.map((id) => [id, output(this.dir, s, id)]),
+        ));
         const prompt = [
-          instruction,
+          ...instruction,
           `# Original task\n${s.task}`,
-          ...n.dependsOn.map(
-            (id) => `# Dependency: ${id}\n${output(this.dir, s, id)}`,
-          ),
+          ...n.dependsOn.map((id) => `# Dependency: ${id}\n${inputs[id]}`),
         ].join("\n\n");
         check(
           Buffer.byteLength(prompt) <= 1024 * 1024,
           "Input exceeds 1 MiB; reduce task or dependency outputs",
         );
         atomic(join(dir, "input.md"), prompt);
-        const result = await this.ports.execute({
-          dir,
-          cwd: s.cwd,
-          node: n,
-          prompt,
-          signal: c.signal,
-          lockFd: this.fd,
-          started: (pid) => {
-            a.worker = identity(pid);
-            this.checkpoint();
-          },
-        });
-        c.signal.throwIfAborted();
+        const { signal } = c;
+        let result: string;
+        if ("callback" in n) {
+          check(this.ports.callback, "No workflow callback executor");
+          result = await this.ports.callback(s.graph.name, n, { cwd: s.cwd, task: s.task, inputs, signal });
+        } else {
+          result = await this.ports.execute({
+            dir,
+            cwd: s.cwd,
+            node: n,
+            prompt,
+            signal,
+            lockFd: this.fd,
+            started: (pid) => {
+              a.worker = identity(pid);
+              this.checkpoint();
+            },
+          });
+        }
+        signal.throwIfAborted();
+        check(typeof result === "string", "Expected final text to be a string");
         check(result.trim(), "Empty final text");
         atomic(join(dir, "output.md"), result);
         const firstLine = result.split(/\r?\n/, 1)[0];

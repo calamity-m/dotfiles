@@ -69,7 +69,7 @@ test("command grammar preserves multiline task and rejects surplus arguments/uns
     "run x --yes -- task",
     "pause active",
     "status foo bar",
-    "list",
+    "list demo",
   ])
     assert.throws(() => parse(args));
 });
@@ -134,6 +134,183 @@ test("workflow command registration, scaffold diagnostics, and no-UI gating", as
   assert.equal(legacy.nodes.a.status, "awaiting-approval");
   await events.session_shutdown();
 });
+function callbackSession(cwd, ui = {}) {
+  const events = {}, commands = {}, messages = [];
+  extension({
+    on: (name, cb) => (events[name] = cb),
+    registerCommand: (name, cmd) => (commands[name] = cmd),
+    getThinkingLevel: () => "off",
+    getActiveTools: () => [],
+  });
+  const ctx = {
+    mode: "tui", hasUI: !!ui.select, cwd,
+    getSystemPromptOptions: () => ({ skills: [] }),
+    ui: { notify: (msg) => messages.push(msg), setStatus() {}, ...ui },
+  };
+  return { cmd: (args) => commands.wf.handler(args, ctx), messages, shutdown: events.session_shutdown };
+}
+
+async function waitForRun(predicate) {
+  for (let i = 0; i < 300; i++) {
+    if (predicate()) return;
+    await sleep(10);
+  }
+  assert.fail("Timed out waiting for workflow");
+}
+
+test("callback list, approvals, resume and live status do not start extra executions", async (t) => {
+  parentMode(t);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const root = join(dir, "workflow-runs");
+  mkdirSync(join(dir, "workflows"), { recursive: true });
+  const file = join(dir, "workflows/local-status.ts");
+  const log = join(dir, "local-status-calls");
+  const cwd = mkdtempSync(join(dir, "original-cwd-"));
+  const gate = Promise.withResolvers();
+  const key = "workflow-test-local-status";
+  globalThis[key] = gate.promise;
+  t.after(() => { gate.resolve(); delete globalThis[key]; rmSync(file, { force: true }); });
+  writeFileSync(file, `
+    import { appendFileSync } from "node:fs";
+    export default { name: "local-status", nodes: [
+      { id: "inspect", run() {
+        appendFileSync(${JSON.stringify(log)}, "inspect\\n");
+        return "Inspection report";
+      } },
+      { id: "prepare", approval: "manual", dependsOn: ["inspect"],
+        async run({ cwd, task, inputs }) {
+          appendFileSync(${JSON.stringify(log)}, "prepare\\n");
+          await globalThis[${JSON.stringify(key)}];
+          return [cwd, task, inputs.inspect].join("\\n");
+        } },
+    ] };
+  `);
+  const first = callbackSession(cwd);
+  await first.cmd("list");
+  assert.match(first.messages.at(-1), /local-status: 2 nodes/);
+  assert(!existsSync(log));
+  const old = new Set(existsSync(root) ? readdirSync(root) : []);
+  await first.cmd("run local-status -- Prepare workspace");
+  const id = readdirSync(root).find((id) => !old.has(id));
+  const run = join(root, id), attempt = join(run, "prepare/attempt-1");
+  await waitForRun(() => loadState(run).status === "paused");
+  assert.equal(loadState(run).nodes.prepare.status, "awaiting-approval");
+  await first.cmd("status " + id);
+  assert.equal(readFileSync(log, "utf8"), "inspect\n");
+  await first.shutdown();
+
+  let approval, draft = "", views = 0;
+  const resumed = callbackSession(dir, {
+    select: async (title, choices) => {
+      if (title.startsWith("Authorize")) {
+        approval = title;
+        return "approve";
+      }
+      assert.match(title, /Workflow runs/);
+      return choices.find((choice) => choice.includes("local-status"));
+    },
+    getEditorText: () => draft,
+    setEditorText: (text) => { draft = text; },
+    custom: async (build) => {
+      let result;
+      const view = build({ terminal: { rows: 20 }, requestRender() {} }, { fg: (_, text) => text },
+        { matches: (data, binding) => binding === `tui.select.${data}` }, (value) => { result = value; });
+      const render = () => renderFramed(view, 150);
+      assert.match(render(), /Running local TypeScript/);
+      assert.doesNotMatch(render(), /worker|Logs:|Status: running/i);
+      if (views++ === 0) {
+        view.handleInput("down");
+        view.handleInput("confirm");
+        assert.deepEqual(result.value, { step: "prepare" });
+      } else {
+        gate.resolve();
+        await waitForRun(() => loadState(run).status === "succeeded");
+        t.mock.timers.tick(1000);
+        assert.match(render(), /Inspection report/);
+        view.handleInput("i");
+      }
+      return result;
+    },
+  });
+  await resumed.cmd("resume " + id);
+  await waitForRun(() => readFileSync(log, "utf8").includes("prepare\n"));
+  assert.match(approval, /prepare: local TypeScript/);
+  assert(approval.includes(cwd));
+  assert(approval.includes(join(run, "inspect/attempt-1/output.md")));
+  assert.doesNotMatch(approval, /tools \[/);
+  await resumed.cmd("status " + id);
+  assert.match(resumed.messages.at(-1), /prepare: running[\s\S]*Running local TypeScript/);
+  assert.doesNotMatch(resumed.messages.at(-1), /worker|Logs:|activity\.json/i);
+  assert.deepEqual(readdirSync(attempt), ["input.md"]);
+  await resumed.cmd("status");
+  assert.equal(views, 2);
+  assert.equal(draft, `## Workflow report: local-status / prepare\n\n${cwd}\nPrepare workspace\nInspection report`);
+  assert.equal(readFileSync(log, "utf8"), "inspect\nprepare\n");
+  const state = loadState(run);
+  assert.equal(state.status, "succeeded");
+  assert.equal(state.nodes.inspect.attempts.length, 1);
+  assert.equal(state.nodes.prepare.attempts[0].approved, true);
+  assert.equal(state.nodes.prepare.attempts[0].worker, undefined);
+  assert.deepEqual(readdirSync(attempt).sort(), ["input.md", "output.md"]);
+  await resumed.shutdown();
+});
+
+test("callback launch denial and missing or changed definitions do not execute TypeScript", async (t) => {
+  parentMode(t);
+  const root = join(dir, "workflow-runs");
+  mkdirSync(join(dir, "workflows"), { recursive: true });
+  const file = join(dir, "workflows/local-drift.ts");
+  const log = join(dir, "local-drift-calls");
+  t.after(() => rmSync(file, { force: true }));
+  const source = `
+    import { appendFileSync } from "node:fs";
+    export default { name: "local-drift", nodes: [
+      { id: "prepare", run() { appendFileSync(${JSON.stringify(log)}, "called"); return "ok"; } },
+    ] };
+  `;
+  for (const action of ["cancel", "changed", "missing"]) {
+    writeFileSync(file, source);
+    const first = callbackSession(dir);
+    const old = new Set(existsSync(root) ? readdirSync(root) : []);
+    await first.cmd("run local-drift --approve-each -- task");
+    const id = readdirSync(root).find((id) => !old.has(id));
+    const run = join(root, id);
+    assert.equal(loadState(run).nodes.prepare.status, "awaiting-approval");
+    await first.shutdown();
+    if (action === "changed") {
+      writeFileSync(file, 'throw Error("imported changed definition");');
+    } else if (action === "missing") {
+      rmSync(file);
+    }
+    const resumed = callbackSession(dir, {
+      select: async () => action === "cancel" ? "cancel" : "approve",
+    });
+    await resumed.cmd("status " + id);
+    assert.match(resumed.messages.at(-1), /prepare: awaiting-approval/);
+    await resumed.cmd("resume " + id);
+    await waitForRun(() => ["blocked", "cancelled"].includes(loadState(run).status));
+    assert(!existsSync(log));
+    const record = loadState(run).nodes.prepare;
+    if (action === "cancel") {
+      assert.equal(record.status, "cancelled");
+      assert.equal(record.attempts[0].decision, "cancel");
+      assert(!existsSync(join(run, "prepare")));
+    } else {
+      assert.equal(record.status, "failed");
+      const diagnostic = record.attempts[0].error;
+      assert.match(diagnostic, action === "changed" ? /Workflow definition changed/ : /Unknown workflow/);
+      assert.match(diagnostic, /start a new run/);
+      assert.doesNotMatch(diagnostic, /imported changed definition/);
+      writeFileSync(file, source);
+      await resumed.cmd(`retry ${id} prepare`);
+      await waitForRun(() => loadState(run).status === "succeeded");
+      assert.equal(readFileSync(log, "utf8"), "called");
+      rmSync(log);
+    }
+    await resumed.shutdown();
+  }
+});
+
 test("live run details preserve selection, preview a failed verdict, and offer a gated retry", async (t) => {
   parentMode(t);
   t.mock.timers.enable({ apis: ["setInterval"] });

@@ -14,7 +14,7 @@ const round = (n) => [`r${n}-implement`, `r${n}-review`, `r${n}-judge`];
 async function factory(t, verdicts, { reversed = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "wf-factory-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const definition = await load(fileURLToPath(new URL("../workflows/", import.meta.url)), "software-factory");
+  const { definition } = await load(fileURLToPath(new URL("../workflows/", import.meta.url)), "software-factory");
   const graph = resolve(
     { ...definition, nodes: reversed ? definition.nodes.toReversed() : definition.nodes },
     "software-factory", { model: "p/m", thinking: "off", tools: ["read", "edit"] }, [],
