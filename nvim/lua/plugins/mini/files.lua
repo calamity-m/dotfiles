@@ -189,6 +189,12 @@ MiniFiles.setup({
 		show_help = "?",
 	},
 	content = {
+		-- mini.files calls this for each entry and hides it when it returns false.
+		-- It runs before sort(), so hidden entries are never sent to Git either.
+		filter = function(entry)
+			return entry.name ~= ".git"
+		end,
+
 		-- Pass the function itself; mini.files will call it with directory entries.
 		sort = sort_with_gitignore,
 
