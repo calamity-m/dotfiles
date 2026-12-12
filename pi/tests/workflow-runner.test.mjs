@@ -360,25 +360,173 @@ test("invalid or failed callback reports require an explicit retry", async (t) =
   }
 });
 
-test("cancel signals running callbacks and discards even a late successful report", async (t) => {
-  const dir = fixture(t, [["local"]], false, 1, { local: { run() {} } });
-  let signal;
-  const r = new Runner(dir, {
-    callback: (_, __, ctx) => {
-      signal = ctx.signal;
-      return new Promise((ok) => signal.addEventListener("abort", () => ok("too late"), { once: true }));
-    },
+test("saved handoff feeds both consumer kinds without changing the default directory or report", async (t) => {
+  const dir = fixture(t, [
+    ["producer"], ["agent", "producer"], ["local", "producer"],
+    ["default-agent", "producer"], ["default-local", "producer"],
+  ], false, 3, {
+    producer: { run() {}, verdicts: { READY: "ok" } },
+    agent: { cwdFrom: "producer", approval: "manual", when: { source: "producer", verdict: "READY" } },
+    local: { run() {}, cwdFrom: "producer", approval: "manual" },
+    "default-local": { run() {} },
   });
-  r.start();
-  await step();
-  r.stop("cancelled");
-  await r.done;
-  assert(signal.aborted);
-  const record = loadState(dir).nodes.local;
-  assert.equal(record.status, "cancelled");
-  assert.equal(record.output, undefined);
-  assert.equal(record.attempts[0].outputHash, undefined);
-  assert(!existsSync(join(dir, "local/attempt-1/output.md")));
+  const original = loadState(dir).cwd;
+  const worktree = join(original, "worktree");
+  const report = `READY\nThe report mentions ${join(original, "other")}.`;
+  const processCwd = process.cwd();
+  const calls = new Map();
+  const ports = {
+    async callback(_, { id }, { cwd, inputs }) {
+      assert.equal(process.cwd(), processCwd);
+      calls.set(id, { cwd, input: inputs.producer });
+      if (id !== "producer") return "ok";
+      mkdirSync(worktree);
+      return { report, cwd: worktree };
+    },
+    async execute({ node, cwd, prompt }) {
+      assert.equal(process.cwd(), processCwd);
+      assert(!prompt.includes(worktree));
+      calls.set(node.id, { cwd, input: prompt.split("# Dependency: producer\n")[1] });
+      return "ok";
+    },
+  };
+
+  const first = new Runner(dir, ports);
+  first.start();
+  await first.done;
+  const saved = loadState(dir);
+  assert.equal(saved.status, "paused");
+  assert.equal(saved.cwd, original);
+  assert.equal(saved.nodes.producer.verdict, "READY");
+  assert.equal(saved.nodes.producer.exportedCwd, worktree);
+  assert.equal(readFileSync(join(dir, saved.nodes.producer.output), "utf8"), report);
+  assert.equal(saved.nodes.producer.attempts[0].outputHash, hash(report));
+  assert.deepEqual([...calls.keys()].sort(), ["default-agent", "default-local", "producer"]);
+  assert.deepEqual(calls.get("producer"), { cwd: original, input: undefined });
+  for (const id of ["default-agent", "default-local"])
+    assert.deepEqual(calls.get(id), { cwd: original, input: report });
+
+  const resumed = new Runner(dir, { ...ports, approve: async () => "approve" });
+  resumed.start();
+  await resumed.done;
+  assert.equal(resumed.s.status, "succeeded");
+  assert.equal(resumed.s.cwd, original);
+  assert.equal(resumed.s.nodes.producer.attempts.length, 1);
+  for (const id of ["agent", "local"])
+    assert.deepEqual(calls.get(id), { cwd: worktree, input: report });
+});
+
+test("missing or invalid saved directories fail before consumer dispatch", async (t) => {
+  for (const reason of ["no export", "removed", "file"]) {
+    await t.test(reason, async (t) => {
+      const dir = fixture(t, [["producer"], ["consumer", "producer"]], false, 1, {
+        producer: { run() {} },
+        consumer: { cwdFrom: "producer", approval: "manual" },
+      });
+      const worktree = join(dir, "worktree");
+      mkdirSync(worktree);
+      const report = `Ready: ${worktree}`;
+      let producerCalls = 0;
+      const callback = () => {
+        producerCalls++;
+        return reason === "no export" ? report : { report, cwd: worktree };
+      };
+      const first = new Runner(dir, { callback });
+      first.start();
+      await first.done;
+      assert.equal(first.s.status, "paused");
+      const launched = [];
+      const ports = {
+        callback,
+        execute: async ({ cwd }) => { launched.push(cwd); return "ok"; },
+        approve: async () => {
+          // The path can disappear while a launch approval is pending.
+          if (reason !== "no export") rmSync(worktree, { recursive: true });
+          if (reason === "file") writeFileSync(worktree, "replacement");
+          return "approve";
+        },
+      };
+      const resumed = new Runner(dir, ports);
+      resumed.start();
+      await resumed.done;
+      const consumer = loadState(dir).nodes.consumer;
+      assert.deepEqual(launched, []);
+      assert.equal(consumer.status, "failed");
+      const error = consumer.attempts[0].error;
+      assert.match(error, /cwdFrom producer/);
+      if (reason === "no export") {
+        assert.match(error, /no directory was published/);
+      } else {
+        assert(error.includes(worktree));
+        assert.match(error, /not a directory/);
+        rmSync(worktree, { force: true });
+        mkdirSync(worktree);
+        const retry = new Runner(dir, { ...ports, approve: async () => "approve" });
+        retry.start("consumer");
+        await retry.done;
+        assert.equal(retry.s.status, "succeeded");
+        assert.deepEqual(launched, [worktree]);
+      }
+      assert.equal(producerCalls, 1);
+    });
+  }
+});
+
+test("invalid structured results and failed gates never publish a directory", async (t) => {
+  const dir = fixture(t, [["producer"], ["consumer", "producer"]], false, 1, {
+    producer: { run() {}, requiredFirstLine: "PASS" },
+    consumer: { cwdFrom: "producer" },
+  });
+  const file = join(dir, "file");
+  writeFileSync(file, "");
+  let retry;
+  for (const [result, error] of [
+    [{ report: "PASS", cwd: "" }, /absolute directory path/],
+    [{ report: "PASS", cwd: "." }, /absolute directory path/],
+    [{ report: "PASS", cwd: join(dir, "missing") }, /not a directory/],
+    [{ report: "PASS", cwd: file }, /not a directory/],
+    [{ report: "PASS" }, /absolute directory path/],
+    [{ report: " ", cwd: dir }, /Empty final text/],
+    [{ report: "FAIL", cwd: dir }, /Review gate did not return/],
+  ]) {
+    const r = new Runner(dir, { callback: () => result });
+    r.start(retry);
+    await r.done;
+    retry = "producer";
+    const { producer, consumer } = loadState(dir).nodes;
+    assert.equal(producer.status, "failed");
+    assert.match(producer.attempts.at(-1).error, error);
+    assert.equal(producer.exportedCwd, undefined);
+    assert.equal(producer.output, undefined);
+    assert.equal(producer.attempts.at(-1).outputHash, undefined);
+    assert.equal(consumer.status, "pending");
+  }
+});
+
+test("abort discards even a late successful handoff", async (t) => {
+  const dir = fixture(t, [["local"]], false, 1, { local: { run() {} } });
+  for (const [mode, status] of [["paused", "interrupted"], ["cancelled", "cancelled"]]) {
+    let signal;
+    const r = new Runner(dir, {
+      callback: (_, __, ctx) => {
+        signal = ctx.signal;
+        return new Promise((ok) => signal.addEventListener("abort",
+          () => ok({ report: "too late", cwd: ctx.cwd }), { once: true }));
+      },
+    });
+    r.start(mode === "cancelled" ? "local" : undefined);
+    await step();
+    r.stop(mode, true);
+    await r.done;
+    assert(signal.aborted);
+    const record = loadState(dir).nodes.local;
+    const attempt = record.attempts.at(-1);
+    assert.equal(record.status, status);
+    assert.equal(record.exportedCwd, undefined);
+    assert.equal(record.output, undefined);
+    assert.equal(attempt.outputHash, undefined);
+    assert(!existsSync(join(dir, `local/attempt-${attempt.number}/output.md`)));
+  }
 });
 
 test("orphaned callbacks without worker identity become interrupted until explicitly retried", async (t) => {

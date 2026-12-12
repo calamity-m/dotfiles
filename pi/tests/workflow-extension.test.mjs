@@ -255,6 +255,47 @@ test("callback list, approvals, resume and live status do not start extra execut
   await resumed.shutdown();
 });
 
+test("launch approvals show handed-off, original, and unavailable directories", async (t) => {
+  parentMode(t);
+  const root = join(dir, "workflow-runs");
+  const defs = join(dir, "workflows");
+  mkdirSync(defs, { recursive: true });
+  const file = join(defs, "cwd-approval.ts");
+  const original = mkdtempSync(join(dir, "original-"));
+  const worktree = mkdtempSync(join(dir, "handoff-"));
+  t.after(() => rmSync(file, { force: true }));
+  writeFileSync(file, `
+    export default { name: "cwd-approval", nodes: [
+      { id: "producer", run: () => ({ report: "ready", cwd: ${JSON.stringify(worktree)} }) },
+      { id: "legacy", run: () => ${JSON.stringify(worktree)} },
+      { id: "local", dependsOn: ["producer", "legacy"], cwdFrom: "producer",
+        approval: "manual", run: () => "local" },
+      { id: "agent", dependsOn: ["producer", "legacy"], cwdFrom: "producer",
+        approval: "manual", model: "p/m", instruction: { prompt: "go" } },
+      { id: "default", dependsOn: ["producer", "legacy"], approval: "manual", run: () => "default" },
+      { id: "missing", dependsOn: ["producer", "legacy"], cwdFrom: "legacy",
+        approval: "manual", run: () => "missing" },
+    ] };
+  `);
+  let approval;
+  const session = callbackSession(original, {
+    select: async (title) => {
+      approval = title;
+      return "remain paused";
+    },
+  });
+  t.after(session.shutdown);
+  const old = new Set(existsSync(root) ? readdirSync(root) : []);
+  await session.cmd("run cwd-approval -- test cwd display");
+  const id = readdirSync(root).find((id) => !old.has(id));
+  await waitForRun(() => loadState(join(root, id)).status === "paused");
+  const lines = approval.split("\n");
+  assert(lines.includes(`local: local TypeScript · cwd ${worktree}`));
+  assert(lines.includes(`agent: p/m, off, tools [] · cwd ${worktree}`));
+  assert(lines.includes(`default: local TypeScript · cwd ${original}`));
+  assert(lines.includes("missing: local TypeScript · cwd unavailable (from legacy)"));
+});
+
 test("callback launch denial and missing or changed definitions do not execute TypeScript", async (t) => {
   parentMode(t);
   const root = join(dir, "workflow-runs");

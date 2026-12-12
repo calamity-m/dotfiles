@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, closeSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, closeSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import {
   atomic,
   identity,
@@ -9,10 +9,11 @@ import {
   recover,
   output,
   save,
+  selectedCwd,
 } from "./state.ts";
 import { hash, check } from "./definitions.ts";
 import type {
-  CallbackContext, Resolved, ResolvedAgent, ResolvedCallback, State,
+  CallbackContext, CallbackResult, Resolved, ResolvedAgent, ResolvedCallback, State,
 } from "./types.ts";
 
 export type Job = {
@@ -26,7 +27,7 @@ export type Job = {
 };
 export type Ports = {
   execute: (job: Job) => Promise<string>;
-  callback?: (name: string, node: ResolvedCallback, ctx: CallbackContext) => string | Promise<string>;
+  callback?: (name: string, node: ResolvedCallback, ctx: CallbackContext) => CallbackResult | Promise<CallbackResult>;
   approve?: (
     nodes: Resolved[],
     s: State,
@@ -34,6 +35,17 @@ export type Ports = {
   ) => Promise<string | undefined>;
   notify?: (s: State, error?: string) => void;
 };
+function checkDirectory(cwd: unknown, label: string): asserts cwd is string {
+  const path = typeof cwd === "string" ? JSON.stringify(cwd) : "(not a string)";
+  check(typeof cwd === "string" && isAbsolute(cwd),
+    `${label}: expected an absolute directory path, got ${path}`);
+  try {
+    check(statSync(cwd, { throwIfNoEntry: false })?.isDirectory(),
+      "does not exist or is not a directory");
+  } catch (e) {
+    throw Error(`${label}: ${path}: ${e instanceof Error ? e.message : e}`);
+  }
+}
 export class Runner {
   dir: string;
   ports: Ports;
@@ -288,15 +300,18 @@ export class Runner {
           "Input exceeds 1 MiB; reduce task or dependency outputs",
         );
         atomic(join(dir, "input.md"), prompt);
+        const cwd = selectedCwd(s, n);
+        check(cwd !== undefined, `cwdFrom ${n.cwdFrom}: no directory was published`);
+        if (n.cwdFrom !== undefined) checkDirectory(cwd, `cwdFrom ${n.cwdFrom}`);
         const { signal } = c;
-        let result: string;
+        let result: CallbackResult;
         if ("callback" in n) {
           check(this.ports.callback, "No workflow callback executor");
-          result = await this.ports.callback(s.graph.name, n, { cwd: s.cwd, task: s.task, inputs, signal });
+          result = await this.ports.callback(s.graph.name, n, { cwd, task: s.task, inputs, signal });
         } else {
           result = await this.ports.execute({
             dir,
-            cwd: s.cwd,
+            cwd,
             node: n,
             prompt,
             signal,
@@ -308,10 +323,12 @@ export class Runner {
           });
         }
         signal.throwIfAborted();
-        check(typeof result === "string", "Expected final text to be a string");
-        check(result.trim(), "Empty final text");
-        atomic(join(dir, "output.md"), result);
-        const firstLine = result.split(/\r?\n/, 1)[0];
+        const handoff = "callback" in n && result && typeof result === "object" ? result : undefined;
+        const report = handoff ? handoff.report : result;
+        check(typeof report === "string", "Expected final text to be a string");
+        check(report.trim(), "Empty final text");
+        atomic(join(dir, "output.md"), report);
+        const firstLine = report.split(/\r?\n/, 1)[0];
         if (n.requiredFirstLine !== undefined) {
           check(firstLine === n.requiredFirstLine,
             `Review gate did not return ${JSON.stringify(n.requiredFirstLine)}; see ${join(dir, "output.md")}`);
@@ -320,8 +337,11 @@ export class Runner {
           check(Object.hasOwn(n.verdicts, firstLine),
             `Expected verdict ${Object.keys(n.verdicts).join(", ")}; see ${join(dir, "output.md")}`);
         }
-        a.outputHash = hash(result);
+        const exportedCwd = handoff?.cwd;
+        if (handoff) checkDirectory(exportedCwd, `${n.id} callback cwd`);
+        a.outputHash = hash(report);
         r.output = join(rel, "output.md");
+        if (exportedCwd !== undefined) r.exportedCwd = exportedCwd;
         if (n.verdicts) r.verdict = firstLine;
         r.status = "succeeded";
       })

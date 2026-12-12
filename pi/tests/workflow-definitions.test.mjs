@@ -114,6 +114,23 @@ test("callback validation rejects mixed dispatch and invalid shared settings", (
   ]), /undeclared verdict/);
 });
 
+test("cwdFrom round-trips and must name a direct callback dependency", () => {
+  const producer = { id: "producer", run() { throw Error("not during resolution"); } };
+  const agent = { ...node, dependsOn: ["producer"], cwdFrom: "producer" };
+  const callback = { ...producer, id: "consumer", dependsOn: ["producer"], cwdFrom: "producer" };
+  const verify = (nodes) => resolve({ name: "demo", nodes }, "demo", settings, [], hash("demo"));
+  const saved = JSON.parse(JSON.stringify(verify([agent, callback, producer])));
+  assert.deepEqual(saved.nodes.map((n) => n.cwdFrom), ["producer", "producer", undefined]);
+
+  for (const [consumer, error] of [
+    [{ ...callback, cwdFrom: "missing" }, /cwdFrom must name a direct dependency/],
+    [{ ...callback, dependsOn: ["a"] }, /cwdFrom must name a direct dependency/],
+    [{ ...callback, dependsOn: ["a"], cwdFrom: "a" }, /cwdFrom dependency a must be a callback/],
+    [{ ...callback, cwdFrom: 1 }, /cwdFrom must name a direct dependency/],
+    [{ ...callback, cwdFrom: null }, /cwdFrom must name a direct dependency/],
+  ]) assert.throws(() => verify([agent, consumer, producer]), error);
+});
+
 function assertHardcoreReview(d) {
   const names = [...new Set(d.nodes.flatMap((n) =>
     "skill" in n.instruction ? [n.instruction.skill] : []))];

@@ -6,7 +6,7 @@ import {
 import { basename, join } from "node:path";
 import { check, discover, load, resolve } from "./definitions.ts";
 import { parse, usage } from "./commands.ts";
-import { create, isTerminal, loadState, runDir, runs } from "./state.ts";
+import { create, isTerminal, loadState, runDir, runs, selectedCwd } from "./state.ts";
 import { Runner } from "./runner.ts";
 import { execute } from "./child.ts";
 import { Dialogs } from "./dialogs.ts";
@@ -178,10 +178,11 @@ export default function workflow(pi: ExtensionAPI) {
                       .map(
                         (n) => {
                           const kind = "callback" in n
-                            ? `local TypeScript · cwd ${s.cwd}`
+                            ? "local TypeScript"
                             : `${n.model}, ${n.thinking}, tools [${n.tools.join(", ")}]`;
                           const inputs = n.dependsOn.map((id) => join(dir, s.nodes[id].output!)).join(", ");
-                          return `${n.id}: ${kind}\ninputs: ${inputs || "(task only)"}`;
+                          const cwd = selectedCwd(s, n) ?? `unavailable (from ${n.cwdFrom})`;
+                          return `${n.id}: ${kind} · cwd ${cwd}\ninputs: ${inputs || "(task only)"}`;
                         },
                       )
                       .join("\n"),

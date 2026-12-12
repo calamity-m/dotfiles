@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { safe, check, hash } from "./definitions.ts";
-import type { Graph, State } from "./types.ts";
+import type { Graph, Resolved, State } from "./types.ts";
 
 export const isTerminal = (status: State["status"]) =>
   status === "succeeded" || status === "cancelled" || status === "incomplete";
@@ -104,6 +104,11 @@ export function recover(dir: string, s: State) {
     }
   }
   save(dir, s);
+}
+export function selectedCwd(s: State, n: Resolved) {
+  if (n.cwdFrom === undefined) return s.cwd;
+  const producer = s.nodes[n.cwdFrom];
+  return producer?.status === "succeeded" ? producer.exportedCwd : undefined;
 }
 export function output(dir: string, s: State, id: string) {
   const n = s.nodes[id];

@@ -108,9 +108,14 @@ export function resolve(
         `${n.id}: when must refer to a direct dependency and declare a verdict`,
       );
     }
+    if (n.cwdFrom !== undefined) {
+      check(typeof n.cwdFrom === "string" && dependsOn.includes(n.cwdFrom),
+        `${n.id}: cwdFrom must name a direct dependency`);
+    }
     const shared = {
       id: n.id,
       dependsOn,
+      cwdFrom: n.cwdFrom,
       approval: n.approval ?? ("auto" as const),
       requiredFirstLine: n.requiredFirstLine,
       verdicts: n.verdicts,
@@ -160,7 +165,11 @@ export function resolve(
     };
   });
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  for (const { id, when } of nodes) {
+  for (const { id, cwdFrom, when } of nodes) {
+    if (cwdFrom !== undefined) {
+      const producer = byId.get(cwdFrom);
+      check(producer && "callback" in producer, `${id}: cwdFrom dependency ${cwdFrom} must be a callback`);
+    }
     if (!when) continue;
     const verdicts = byId.get(when.source)?.verdicts;
     check(verdicts && Object.hasOwn(verdicts, when.verdict), `${id}: undeclared verdict on ${when.source}`);

@@ -8,11 +8,13 @@ export type CallbackContext = Readonly<{
   inputs: Readonly<Record<string, string>>;
   signal: AbortSignal;
 }>;
-export type WorkflowCallback = (ctx: CallbackContext) => string | Promise<string>;
+export type CallbackResult = string | { report: string; cwd: string };
+export type WorkflowCallback = (ctx: CallbackContext) => CallbackResult | Promise<CallbackResult>;
 
 type Schedule = {
   id: string;
   dependsOn?: string[];
+  cwdFrom?: string;
   approval?: "auto" | "manual";
   requiredFirstLine?: string;
   verdicts?: Record<string, "ok" | "incomplete">;
@@ -64,6 +66,7 @@ export type RecordNode = {
     | "skipped";
   attempts: Attempt[];
   output?: string;
+  exportedCwd?: string;
   verdict?: string;
   skipReason?: string;
 };

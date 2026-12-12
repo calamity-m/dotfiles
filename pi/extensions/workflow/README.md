@@ -44,7 +44,7 @@ export default {
 
 See [`types.ts`](types.ts) for the contract. Names match filenames; IDs use lowercase letters, digits, hyphens and underscores, starting with a letter or digit. IDs/dependencies must be unique. No cycles. Each node declares exactly one of `instruction` (agent) or `run` (callback). Both use the same dependency, approval, and report gates. Dependencies default to `[]`, concurrency to 3, approval to `auto`. Independent ready nodes run in definition order up to the limit; a node only runs if **every** dependency succeeds.
 
-Each agent node gets a fresh Pi RPC session in the original cwd. Its saved `input.md` is submitted as the prompt and contains only its instruction, original task, and direct dependencies’ Markdown outputs in dependency-list order—not conversations or implicit ancestors. Combined input over 1 MiB fails instead of truncating. Skills are resolved by loaded name and invoked with native `/skill:name` using the recorded skill path. Changing the skill file prevents a new attempt using it; start a new run. Referenced assets and workspace files are not snapshotted.
+Each agent node gets a fresh Pi RPC session in the original run directory unless it opts into a [directory handoff](#directory-handoff). Its saved `input.md` is submitted as the prompt and contains only its instruction, original task, and direct dependencies’ Markdown outputs in dependency-list order—not conversations or implicit ancestors. Combined input over 1 MiB fails instead of truncating. Skills are resolved by loaded name and invoked with native `/skill:name` using the recorded skill path. Changing the skill file prevents a new attempt using it; start a new run. Referenced assets and workspace files are not snapshotted.
 
 Model (`provider/model`), thinking level, and active tool names are snapshotted from the parent; individual node overrides **replace**, not merge. `tools: []` selects no direct tools. Children load normal trusted extensions/providers/MCP. Missing parent-only tools, mismatched models, clamped thinking, stale skills and child authentication failures are errors, not fallback behavior. Configure the same provider/extension in the child, or change the definition and start a new run. Tool selection does not constrain everything reachable through codemode or MCP. Session isolation is **not a sandbox**: Bash, extensions and concurrent nodes share the working tree and can have side effects.
 
@@ -64,11 +64,52 @@ A `run` callback executes in Pi's process without a model session. It cannot set
 }
 ```
 
-`WorkflowCallback` receives a read-only `CallbackContext`: the original absolute run directory (`cwd`), the original `task`, verified Markdown reports from direct dependencies keyed by node ID (`inputs`), and an `AbortSignal`. Pi does not change its process working directory; use `cwd` to resolve relative paths and as the working directory for any subprocess you start. Return a nonblank Markdown string or a promise for one. A throw, rejection, or invalid report fails the attempt. The attempt saves the task and dependency reports in `input.md` and the returned report in `output.md`, without creating a worker session, PID, or logs.
+`WorkflowCallback` receives a read-only `CallbackContext`: the selected absolute directory (`cwd`, by default the original run directory), the original `task`, verified Markdown reports from direct dependencies keyed by node ID (`inputs`), and an `AbortSignal`. Pi does not change its process working directory; use `cwd` to resolve relative paths and as the working directory for any subprocess you start. Return a nonblank Markdown string or `{ report, cwd }` to publish a directory, synchronously or as a promise. A throw, rejection, or invalid report fails the attempt. The attempt saves the task and dependency reports in `input.md` and the returned report in `output.md`, without creating a worker session, PID, or logs.
 
 Callbacks run once per scheduled attempt, after dependencies and any launch approval. **Launch approval allows trusted TypeScript to run in-process.** The agent worker sandbox and per-command permission prompts do not apply. Use asynchronous I/O and await all work you start; synchronous work blocks Pi's event loop. Honor `signal` and handle subprocess cancellation and cleanup yourself. The workflow supervisor does not track callback subprocesses, and an uncooperative callback can delay shutdown.
 
 The saved graph contains a callback reference, not code. At launch Pi checks the workflow entry file's SHA-256 against the saved hash before importing it. This detects ordinary edits, not edits racing with import, changes to imported modules, or changes to external tools. If the file moved, was deleted, or changed, restore the original or start a new run with the new definition. Status views do not need the definition.
+
+### Directory handoff
+
+A trusted callback can create or select a directory and return `{ report, cwd }`. The `report` is the only text used in `output.md`, report gates, and downstream inputs. The `cwd` must be an absolute path to an existing directory and is saved only if the callback succeeds.
+
+For example, save this as `worktree.ts` and start it from the source repository:
+
+```ts
+import { execFile } from 'node:child_process';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+
+export default {
+  name: 'worktree',
+  nodes: [
+    {
+      id: 'create-worktree',
+      async run({ cwd, signal }) {
+        const worktree = join(await mkdtemp(join(tmpdir(), 'wf-')), 'worktree');
+        await exec('git', ['worktree', 'add', '--detach', worktree, 'HEAD'], { cwd, signal });
+        return { report: 'Worktree ready.', cwd: worktree };
+      },
+    },
+    {
+      id: 'implement',
+      dependsOn: ['create-worktree'],
+      cwdFrom: 'create-worktree',
+      approval: 'manual',
+      instruction: { prompt: 'Implement the task in this worktree.' },
+    },
+  ],
+};
+```
+
+An agent or callback can opt in with `cwdFrom`, which must name a direct callback dependency. Each consumer must declare both fields; nothing inherits the directory implicitly. Other nodes use the original run directory, regardless of any path in a report or a shell `cd`. Pi does not clean up worktrees.
+
+The handoff survives pause and resume without rerunning a successful producer. Pi rechecks the saved path before each dispatch. If the directory was removed, restore it at the same path before retrying the consumer, or start a new run. The path is not a filesystem snapshot or a guarantee of identity.
 
 ## Gates and recovery
 
@@ -76,7 +117,7 @@ A node can set `requiredFirstLine` to an exact verdict such as `PASS`. If its re
 
 For routing, set `verdicts` instead, for example `{ DONE: 'ok', REVISE: 'ok', BLOCKED: 'incomplete' }`. Keys are exact uppercase first-line tokens (letters, digits, `_` and `-`, starting with a letter). Undeclared tokens fail the step. A declared token commits the report as a successful step; `incomplete` means the run ends `incomplete` if all steps otherwise succeeded or were skipped. On a dependent node, `when: { source: 'judge', verdict: 'REVISE' }` requires that verdict from the named direct dependency. A different valid verdict skips the node, and a skipped dependency skips any node that requires it. A failed dependency still blocks work rather than acting as a verdict. Use [`unrollRounds`](rounds.ts) to generate round-scoped IDs and refer to the previous round while building a finite DAG; see [`software-factory.ts`](../../workflows/software-factory.ts).
 
-`manual` gates (or all nodes with `--approve-each`) show a batch of ready nodes and dependency paths, with agent settings or a local TypeScript label and run directory. Approve authorizes the displayed attempts; dismiss/remain paused launches none of them. With no UI a gate pauses. Resume reoffers undecided gates; already-approved, not-yet-started attempts retain their approval. Cancel or shutdown invalidates an outstanding dialog.
+`manual` gates (or all nodes with `--approve-each`) show a batch of ready nodes and dependency paths, with agent settings or a local TypeScript label, plus the selected directory (or “unavailable” if the producer did not publish one). Approve authorizes the displayed attempts; dismiss/remain paused launches none of them. With no UI a gate pauses. Resume reoffers undecided gates; already-approved, not-yet-started attempts retain their approval. Cancel or shutdown invalidates an outstanding dialog.
 
 ### Worker sandbox approvals
 
