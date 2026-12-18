@@ -16,6 +16,17 @@ require("nvim-treesitter").install({
 	"helm",
 	"yaml",
 	"java",
+	-- Neovim bundles vim, vimdoc and query parsers, but nvim-treesitter's queries
+	-- expect its own versions of them.
+	"vim",
+	"vimdoc",
+	"query",
+	"html",
+	"css",
+	"diff",
+	"gitcommit",
+	"dockerfile",
+	"xml",
 })
 
 -- highlighting
@@ -30,5 +41,8 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 
 -- folds
-vim.wo[0][0].foldexpr = "v:lua.vim.treesitter.foldexpr()"
-vim.wo[0][0].foldmethod = "expr"
+-- Set the global values so every window and buffer gets treesitter folds. Setting
+-- them per window (vim.wo[0][0]) only reached the first file opened. Buffers
+-- without a parser get no folds: foldexpr() returns 0 for them.
+vim.o.foldexpr = "v:lua.vim.treesitter.foldexpr()"
+vim.o.foldmethod = "expr"

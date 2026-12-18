@@ -10,7 +10,11 @@ wk.setup({
 
 wk.add({
 	{ "<leader>c", group = "Code" },
-	{ "<leader>f", group = "Telescope" },
+	{ "<leader>f", group = "Find" },
+	{ "<leader>b", group = "Buffers" },
+	{ "<leader>bd", group = "Delete" },
+	{ "<leader>v", group = "Vim" },
+	{ "<leader>vp", group = "vim.pack" },
 	{ "<leader>g", group = "Search LSP" },
 	{ "<leader>t", group = "Toggle" },
 	{ "<leader>h", group = "Help" },
