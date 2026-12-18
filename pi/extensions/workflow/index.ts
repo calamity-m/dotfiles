@@ -179,7 +179,8 @@ export default function workflow(pi: ExtensionAPI) {
                         (n) => {
                           const kind = "callback" in n
                             ? "local TypeScript"
-                            : `${n.model}, ${n.thinking}, tools [${n.tools.join(", ")}]`;
+                            : `${n.model}, ${n.thinking}, tools [${n.tools.join(", ")}]` +
+                              (n.sessionFrom ? ` · fork session from ${n.sessionFrom}` : "");
                           const inputs = n.dependsOn.map((id) => join(dir, s.nodes[id].output!)).join(", ");
                           const cwd = selectedCwd(s, n) ?? `unavailable (from ${n.cwdFrom})`;
                           return `${n.id}: ${kind} · cwd ${cwd}\ninputs: ${inputs || "(task only)"}`;

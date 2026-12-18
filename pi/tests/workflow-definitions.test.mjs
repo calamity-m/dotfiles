@@ -9,6 +9,17 @@ const settings = { model: "p/m", thinking: "medium", tools: ["read"] };
 const node = { id: "a", instruction: { prompt: "go" } };
 const graph = (nodes, options = {}) =>
   resolve({ name: "demo", nodes, ...options }, "demo", settings, []);
+test("sessionFrom requires an upstream agent and an agent consumer", () => {
+  const resolveNodes = (...nodes) =>
+    resolve({ name: "demo", nodes }, "demo", settings, [], hash("demo"));
+  const consumer = { ...node, id: "b", dependsOn: ["a"], sessionFrom: "a" };
+  assert.equal(resolveNodes(consumer, node).nodes[0].sessionFrom, "a");
+  for (const sessionFrom of ["missing", "b", null, 1])
+    assert.throws(() => resolveNodes(node, { ...consumer, sessionFrom }), /sessionFrom/);
+  assert.throws(() => resolveNodes(node, { ...consumer, dependsOn: [] }), /upstream agent/);
+  assert.throws(() => resolveNodes({ id: "a", run() {} }, consumer), /must name an agent/);
+  assert.throws(() => resolveNodes(node, { ...consumer, instruction: undefined, run() {} }), /agent-only/);
+});
 test("validation rejects invalid graph and dispatch settings", () => {
   for (const nodes of [
     [],

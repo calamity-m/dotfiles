@@ -124,6 +124,7 @@ export function resolve(
     check((n.instruction === undefined) !== (n.run === undefined),
       `${n.id}: expected exactly one of instruction or run`);
     if (n.run !== undefined) {
+      check(n.sessionFrom === undefined, `${n.id}: sessionFrom is agent-only`);
       check(typeof n.run === "function", `${n.id}: run must be a function`);
       check(n.model === undefined && n.thinking === undefined && n.tools === undefined,
         `${n.id}: model, thinking, and tools are agent-only`);
@@ -159,13 +160,25 @@ export function resolve(
     return {
       ...shared,
       instruction: i,
+      sessionFrom: n.sessionFrom,
       model,
       thinking,
       tools,
     };
   });
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  for (const { id, cwdFrom, when } of nodes) {
+  for (const node of nodes) {
+    const { id, cwdFrom, when } = node;
+    if ("sessionFrom" in node && node.sessionFrom !== undefined) {
+      const source = byId.get(node.sessionFrom);
+      check(source && "instruction" in source, `${id}: sessionFrom must name an agent`);
+      const ancestors = new Set(node.dependsOn);
+      for (const dep of ancestors) {
+        if (dep === source.id) break;
+        for (const parent of byId.get(dep)!.dependsOn) ancestors.add(parent);
+      }
+      check(ancestors.has(source.id), `${id}: sessionFrom must name an upstream agent`);
+    }
     if (cwdFrom !== undefined) {
       const producer = byId.get(cwdFrom);
       check(producer && "callback" in producer, `${id}: cwdFrom dependency ${cwdFrom} must be a callback`);

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { execute } from "../extensions/workflow/child.ts";
 import { Runner } from "../extensions/workflow/runner.ts";
 import {
   create,
@@ -34,6 +35,34 @@ function fixture(t, nodes, each = false, limit = 3, overrides = {}) {
   );
   return join(root, create(root, graph, "TASK", root, each));
 }
+test("sessionFrom forks the successful ancestor on every retry without adding a Markdown input", async (t) => {
+  const agent = { instruction: { prompt: "session" } };
+  const dir = fixture(t, [["build"], ["check", "build"], ["fix", "check"]], false, 1, {
+    build: agent, fix: { ...agent, sessionFrom: "build" },
+  });
+  const command = new URL("./fixtures/workflow/fake-pi.mjs", import.meta.url).pathname;
+  const ports = { execute: async (job) => {
+    const result = await execute(job, { command });
+    if (job.node.id !== "check" && job.dir.endsWith("attempt-1")) throw Error("retry");
+    return result;
+  }};
+  for (const retry of [undefined, "build", "fix"]) {
+    const runner = new Runner(dir, ports);
+    runner.start(retry);
+    await runner.done;
+    assert.equal(runner.s.status, retry === "fix" ? "succeeded" : "blocked");
+  }
+  const session = (id, attempt) => join(dir, id, `attempt-${attempt}`, "sessions", "fixture.jsonl");
+  const source = session("build", 2);
+  assert.ok(!JSON.parse(readFileSync(source)).includes("--fork"));
+  for (const attempt of [1, 2]) {
+    const args = JSON.parse(readFileSync(session("fix", attempt)));
+    assert.equal(args[args.indexOf("--fork") + 1], source);
+    const prompt = readFileSync(join(dir, "fix", `attempt-${attempt}`, "input.md"), "utf8");
+    assert.match(prompt, /# Dependency: check/);
+    assert.doesNotMatch(prompt, /# Dependency: build/);
+  }
+});
 test("a failed review verdict blocks downstream work until a passing retry", async (t) => {
   const dir = fixture(t, [["gate"], ["review", "gate"]], false, 1, { gate: { requiredFirstLine: "PASS" } });
   const calls = [];

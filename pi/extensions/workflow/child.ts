@@ -75,6 +75,7 @@ export async function execute(job: Job, { command = "pi", approve }: { command?:
     "-e",
     local("child-bootstrap.ts"),
   ];
+  if (job.forkSession) args.push("--fork", job.forkSession);
   if (node.skillFile) args.push("--no-skills", "--skill", node.skillFile);
   const fds: number[] = [];
   const activity = trackActivity(dir);

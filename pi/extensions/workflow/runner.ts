@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, closeSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, closeSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import {
   atomic,
   identity,
@@ -20,6 +20,7 @@ export type Job = {
   dir: string;
   cwd: string;
   node: ResolvedAgent;
+  forkSession?: string;
   prompt: string;
   signal: AbortSignal;
   lockFd: number;
@@ -45,6 +46,15 @@ function checkDirectory(cwd: unknown, label: string): asserts cwd is string {
   } catch (e) {
     throw Error(`${label}: ${path}: ${e instanceof Error ? e.message : e}`);
   }
+}
+function sourceSession(dir: string, s: State, id: string) {
+  const source = s.nodes[id];
+  check(source.status === "succeeded" && source.output, `sessionFrom ${id}: no successful attempt`);
+  const sessions = join(dir, dirname(source.output), "sessions");
+  const files = readdirSync(sessions, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"));
+  check(files.length === 1, `sessionFrom ${id}: expected one session in ${sessions}, found ${files.length}`);
+  return join(sessions, files[0].name);
 }
 export class Runner {
   dir: string;
@@ -313,6 +323,7 @@ export class Runner {
             dir,
             cwd,
             node: n,
+            forkSession: n.sessionFrom && sourceSession(this.dir, s, n.sessionFrom),
             prompt,
             signal,
             lockFd: this.fd,

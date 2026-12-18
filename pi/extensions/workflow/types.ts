@@ -22,8 +22,8 @@ type Schedule = {
 };
 export type Settings = { model: string; thinking: string; tools: string[] };
 export type WorkflowNode = Schedule & (
-  | (Partial<Settings> & { instruction: Instruction; run?: never })
-  | { run: WorkflowCallback; instruction?: never; model?: never; thinking?: never; tools?: never }
+  | (Partial<Settings> & { instruction: Instruction; sessionFrom?: string; run?: never })
+  | { run: WorkflowCallback; sessionFrom?: never; instruction?: never; model?: never; thinking?: never; tools?: never }
 );
 export type WorkflowDefinition = {
   name: string;
@@ -34,6 +34,7 @@ export type WorkflowDefinition = {
 type ResolvedSchedule = Schedule & { dependsOn: string[]; approval: "auto" | "manual" };
 export type ResolvedAgent = ResolvedSchedule & Settings & {
   instruction: Instruction;
+  sessionFrom?: string;
   skillFile?: string;
   skillHash?: string;
 };

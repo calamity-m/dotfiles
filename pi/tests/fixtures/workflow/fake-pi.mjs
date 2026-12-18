@@ -9,6 +9,10 @@ let input, buffer = "", replies = 0;
 function record(command) {
   if (command.type === "prompt") {
     input = command.message.startsWith("# Instruction\n") ? command.message.split("\n")[1] : command.message;
+    if (input === "session") {
+      const dir = process.argv[process.argv.indexOf("--session-dir") + 1];
+      writeFileSync(`${dir}/fixture.jsonl`, JSON.stringify(process.argv.slice(2)));
+    }
     if (input === "fail") {
       console.error("fixture diagnostic");
       process.exit(3);
