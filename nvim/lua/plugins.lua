@@ -52,6 +52,7 @@ vim.pack.add({
 	{ src = "https://github.com/nvim-telescope/telescope-ui-select.nvim" },
 	{ src = "https://github.com/dmtrKovalenko/fff" },
 	{ src = "https://github.com/rachartier/tiny-inline-diagnostic.nvim" },
+	{ src = "https://github.com/MeanderingProgrammer/render-markdown.nvim" },
 	-- Trial plugins
 	{ src = "https://github.com/tris203/precognition.nvim" },
 })
@@ -67,6 +68,7 @@ local plugin_modules = {
 	"plugins.mason",
 	"plugins.lspconfig",
 	"plugins.tiny_inline_diagnostic",
+	"plugins.render_markdown",
 	"plugins.conform",
 	"plugins.precognition",
 	"plugins.nvim_dap",
