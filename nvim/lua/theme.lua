@@ -30,6 +30,16 @@ local function transparent_background()
 	vim.api.nvim_set_hl(0, "MiniStatuscolumnDim", { fg = comment.fg })
 end
 
+-- Matugen fills base16's green slot with whatever the wallpaper gives, often
+-- not green, and base16 builds the diff backgrounds from it. Use fixed tints
+-- so added, removed and changed lines always read correctly.
+local function diff_colours()
+	vim.api.nvim_set_hl(0, "DiffAdd", { bg = "#2a372e" }) -- muted green
+	vim.api.nvim_set_hl(0, "DiffDelete", { bg = "#3b2b2c" }) -- muted red
+	vim.api.nvim_set_hl(0, "DiffChange", { bg = "#2b2922" }) -- muted dim yellow
+	vim.api.nvim_set_hl(0, "DiffText", { bg = "#4a4636" }) -- muted yellow, changed words
+end
+
 -- base16 doesn't fire ColorScheme, so plugins and the transparency autocmd
 -- below miss theme changes, including noctalia's live reloads (SIGUSR1).
 -- Wrap its setup to fire the event. Scheduled so it runs after the generated
@@ -45,11 +55,15 @@ if base16_ok then
 	end
 end
 
--- A colourscheme can restore opaque backgrounds, so clear them again when
--- Neovim fires ColorScheme. Schedule this to run after theme setup finishes.
+-- A colourscheme can restore opaque backgrounds and its own diff colours, so
+-- set them again when Neovim fires ColorScheme. Schedule this to run after
+-- theme setup finishes.
 vim.api.nvim_create_autocmd("ColorScheme", {
 	callback = function()
-		vim.schedule(transparent_background)
+		vim.schedule(function()
+			transparent_background()
+			diff_colours()
+		end)
 	end,
 })
 
@@ -61,3 +75,4 @@ end
 
 -- Apply once now: the initial Matugen setup above has already finished.
 transparent_background()
+diff_colours()
