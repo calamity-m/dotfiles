@@ -32,6 +32,7 @@ require("mason-lspconfig").setup({
 
 		-- go
 		"gopls",
+		"golangci_lint_ls",
 
 		-- java
 		"jdtls",
@@ -44,6 +45,9 @@ require("mason-lspconfig").setup({
 		"vtsls",
 		"eslint",
 		"oxlint",
+
+		-- shell (bashls runs shellcheck, which is installed below)
+		"bashls",
 
 		-- plain files
 		"helm_ls",

@@ -52,6 +52,16 @@ vim.lsp.config("gopls", {
 })
 vim.lsp.enable("gopls")
 
+-- golangci-lint, through a small language server that runs it when a file is
+-- saved. Like the TypeScript linters, it attaches only in projects with a
+-- golangci-lint config, so it doesn't repeat gopls' own checks everywhere.
+-- (lspconfig would also accept go.mod or .git; a list here replaces its list.)
+vim.lsp.config("golangci_lint_ls", {
+	root_markers = { ".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json" },
+	workspace_required = true,
+})
+vim.lsp.enable("golangci_lint_ls")
+
 -- Rust
 vim.lsp.config("rust_analyzer", {
 	settings = {
@@ -242,6 +252,29 @@ vim.filetype.add({
 	},
 })
 vim.lsp.enable("helm_ls")
+
+-- YAML
+-- lspconfig also attaches yamlls to 'yaml.helm-values', which the patterns above
+-- give to a chart's values files. helm_ls already handles those, running its own
+-- yaml-language-server inside, so leave them out. Helm templates use the 'helm'
+-- filetype, which yamlls never claims. yamlls picks schemas from schemastore.org
+-- by file name (GitHub workflows, docker-compose, Chart.yaml and so on).
+vim.lsp.config("yamlls", {
+	filetypes = { "yaml", "yaml.docker-compose", "yaml.gitlab" },
+})
+vim.lsp.enable("yamlls")
+
+-- Markdown: links, headings and references. Runs alongside peanutbutter, which
+-- only attaches in snippet folders.
+vim.lsp.enable("marksman")
+
+-- TOML: validation and completion, with schemas for files like Cargo.toml and
+-- pyproject.toml. conform also uses tombi to format TOML.
+vim.lsp.enable("tombi")
+
+-- Shell: bashls runs shellcheck itself and shows its warnings as diagnostics.
+-- It finds shellcheck on PATH, where Mason puts its tools for Neovim.
+vim.lsp.enable("bashls")
 
 -- Keymaps
 local map = vim.keymap.set
