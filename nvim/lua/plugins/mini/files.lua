@@ -105,73 +105,214 @@ vim.api.nvim_create_autocmd("User", {
 -- Git integrations
 
 -- mini.files gives sort() all entries in a directory, but highlight() only one
--- entry at a time. We check Git once in sort(), then let highlight() look up
+-- entry at a time. We ask Git once in sort(), then let highlight() look up
 -- the saved answer here instead of running Git again for every entry.
 --
 -- This table uses full paths as keys, rather than numeric list positions:
---   ignored['~/project/nvim.log'] = true
--- A missing key returns nil, which Lua treats as false in an `if` condition.
+--   git_status['~/project/main.lua'] = 'modified'
+-- A missing key returns nil, meaning clean (or not in a repository).
 -- Both callbacks can access this table because it is local to this file,
 -- outside either function.
-local ignored = {}
+local git_status = {}
+
+-- When a directory holds several changed files, it shows the most important
+-- status among them. A higher number wins.
+local priority = {
+	ignored = 1,
+	untracked = 2,
+	staged = 3,
+	modified = 4,
+	conflict = 5,
+}
+
+-- The highlight group for each status. The gitcommit*File groups are the ones
+-- Vim uses for the file list in a commit message, and base16 colours them from
+-- the theme. Their names follow that commit message: 'Selected' is staged and
+-- 'Discarded' is changed but not staged.
+local status_highlight = {
+	ignored = "Comment",
+	untracked = "gitcommitUntrackedFile",
+	staged = "gitcommitSelectedFile",
+	modified = "gitcommitDiscardedFile",
+	conflict = "gitcommitUnmergedFile",
+}
+
+-- A Nerd Font glyph for each status, shown at the right of its line. Written as
+-- '\u{...}' escapes, named after the font's glyph names, so they read the same in
+-- any editor. Ignored entries have none: the dimmed name is enough.
+local status_symbol = {
+	untracked = "\u{f128}", -- fa-question
+	staged = "\u{f046}", -- fa-check_square_o: ticked, ready to commit
+	modified = "\u{f0131}", -- md-checkbox_blank_outline: not staged yet
+	conflict = "\u{e727}", -- dev-git_merge
+}
+
+-- Extmarks belong to a namespace, so we can clear ours without touching mini.files' own.
+local git_ns = vim.api.nvim_create_namespace("mini_files_git")
+
+-- mini.files fires this after it writes a directory's lines into a buffer,
+-- which is after sort() has filled in git_status.
+vim.api.nvim_create_autocmd("User", {
+	pattern = "MiniFilesBufferUpdate",
+	callback = function(args)
+		local buf_id = args.data.buf_id
+		vim.api.nvim_buf_clear_namespace(buf_id, git_ns, 0, -1)
+
+		for line = 1, vim.api.nvim_buf_line_count(buf_id) do
+			local entry = MiniFiles.get_fs_entry(buf_id, line)
+			local status = entry and git_status[entry.path]
+			local symbol = status and status_symbol[status]
+			if symbol then
+				-- Lines count from 0 in the extmark API, but from 1 in get_fs_entry().
+				vim.api.nvim_buf_set_extmark(buf_id, git_ns, line - 1, 0, {
+					virt_text = { { symbol, status_highlight[status] } },
+					-- Right-aligned, but kept after the name when the window is narrow.
+					virt_text_pos = "eol_right_align",
+				})
+			end
+		end
+	end,
+})
+
+-- Turn Git's two-letter status code into one of the names above.
+-- X (first letter) describes the index, i.e. what is staged.
+-- Y (second letter) describes the working tree, i.e. what is not staged yet.
+-- A space means no change on that side. `git status --help` lists every code.
+local parse_status = function(code)
+	local x, y = code:sub(1, 1), code:sub(2, 2)
+
+	if code == "!!" then
+		return "ignored"
+	elseif code == "??" then
+		return "untracked"
+	-- 'U' on either side, or both sides adding or both deleting, is a merge conflict.
+	elseif x == "U" or y == "U" or code == "AA" or code == "DD" then
+		return "conflict"
+	-- Anything in the working tree has not been staged yet. This includes 'MM':
+	-- a file that was staged, then edited again.
+	elseif y ~= " " then
+		return "modified"
+	end
+
+	-- Only the index side changed: everything is staged.
+	return "staged"
+end
+
+-- Save a status for a path, unless it already has a more important one.
+local merge_status = function(path, status)
+	local current = git_status[path]
+	if not current or priority[status] > priority[current] then
+		git_status[path] = status
+	end
+end
 
 -- mini.files calls this with a list of entries from ONE directory.
 -- Each entry is a table containing fields such as entry.path and entry.fs_type.
-local sort_with_gitignore = function(entries)
+local sort_with_git_status = function(entries)
 	-- #entries is the number of items. With no entries, there is nothing to check
 	-- (and no entries[1] from which to work out the parent directory).
 	if #entries == 0 then
 		return entries
 	end
 
-	local paths = {} -- A list of full paths to send to Git in one batch.
-
 	-- ipairs visits each list item, giving us its index and value.
 	-- We don't need the index, so use the conventional name `_` to ignore it.
 	for _, entry in ipairs(entries) do
-		-- Append this entry's full path to our list.
-		table.insert(paths, entry.path)
-
 		-- Remove any answer saved for this path on a previous directory read.
-		-- Otherwise, a file that stops being ignored could stay dimmed.
-		ignored[entry.path] = nil
+		-- Otherwise, a file that was committed since could keep its old colour.
+		git_status[entry.path] = nil
 	end
 
 	-- entries[1] is the first entry (Lua lists start at 1).
 	-- fnamemodify(path, ':h') removes the final path component:
-	-- '~/project/nvim.log' becomes the full path.
+	-- '~/project/main.lua' becomes '~/project'.
 	-- All these entries share that parent directory.
 	local parent = vim.fn.fnamemodify(entries[1].path, ":h")
 
+	-- Git prints paths relative to the top of the repository, so we need that
+	-- directory to rebuild full paths. vim.fs.root() walks up from `parent` until
+	-- it finds a directory containing '.git', without starting a process.
+	-- Outside a repository it returns nil, and there is nothing more to do.
+	local root = vim.fs.root(parent, ".git")
+	if not root then
+		return MiniFiles.default_sort(entries)
+	end
+
 	-- Run one Git process, passing each command argument as a separate list item:
-	--   -C parent     Run Git from this directory, so it finds the right repository.
-	--   check-ignore  Report which supplied paths Git ignores.
-	--   --stdin       Read those paths from standard input, rather than arguments.
-	--   -z            Separate input AND output paths with NUL characters.
+	--   -C parent           Run Git from this directory.
+	--   status              Report changed, untracked and (with the next flag) ignored paths.
+	--   --porcelain=v1      Use the stable, script-friendly format: 'XY path'.
+	--   -z                  End each item with a NUL character, and never quote paths.
+	--   --ignored=matching  Include ignored paths. An ignored directory is listed once,
+	--                       as 'build/', rather than every file inside it.
+	--   -- .                Only report paths inside `parent` ('.' is relative to -C).
 	--
 	-- '\0' is Lua's escape for a NUL character. Unlike a newline, it cannot occur
 	-- in a filename, so it safely separates even filenames containing newlines.
-	-- table.concat joins our paths with NULs; .. '\0' adds a final separator.
-	-- `stdin = ...` sends that string to the Git process as its input.
 	--
 	-- vim.system() starts the process. :wait() waits for it to finish and returns
 	-- a result table containing its exit code, standard output, and error output.
-	local result = vim.system(
-		{ "git", "-C", parent, "check-ignore", "--stdin", "-z" },
-		{ stdin = table.concat(paths, "\0") .. "\0" }
-	):wait()
+	local result = vim.system({
+		"git",
+		"-C",
+		parent,
+		"status",
+		"--porcelain=v1",
+		"-z",
+		"--ignored=matching",
+		"--",
+		".",
+	}):wait()
 
-	-- Git returns code 0 if any supplied paths are ignored, 1 if none are,
-	-- and another code for errors (for example, outside a Git repository).
-	-- Only parse successful matches; otherwise the cleared entries stay undimmed.
-	if result.code == 0 then
-		-- stdout contains ONLY ignored paths, separated by NUL characters.
-		-- Split it back into a Lua list. trimempty removes the empty item after
-		-- the final separator; plain treats the separator as literal text.
-		for _, path in ipairs(vim.split(result.stdout, "\0", { trimempty = true, plain = true })) do
-			-- Save each answer for the highlight callback to read later.
-			ignored[path] = true
+	-- Any non-zero code is an error. The cleared entries stay uncoloured.
+	if result.code ~= 0 then
+		return MiniFiles.default_sort(entries)
+	end
+
+	-- Split the output into a Lua list. trimempty removes the empty item after
+	-- the final separator; plain treats the separator as literal text.
+	-- Each item looks like 'XY path', for example ' M nvim/init.lua'.
+	local items = vim.split(result.stdout, "\0", { trimempty = true, plain = true })
+
+	-- A `while` loop, rather than ipairs, because a rename uses two items and we
+	-- need to skip the second one.
+	local i = 1
+	while i <= #items do
+		local item = items[i]
+		local status = parse_status(item:sub(1, 2))
+		-- Characters 4 onwards are the path (character 3 is a space). Directories
+		-- end with '/', which mini.files paths don't, so remove it.
+		local path = root .. "/" .. item:sub(4):gsub("/$", "")
+
+		-- A rename ('R') or copy ('C') is followed by an extra item holding the
+		-- original path. We only colour what exists on disk, so skip it.
+		local x = item:sub(1, 1)
+		if x == "R" or x == "C" then
+			i = i + 1
 		end
+
+		if vim.startswith(path, parent .. "/") then
+			-- The path is inside this directory. The entry it belongs to is the first
+			-- component after `parent`: for 'parent/src/deep/b.txt' that is 'parent/src'.
+			local relative = path:sub(#parent + 2)
+			local entry_path = parent .. "/" .. relative:match("^[^/]+")
+
+			-- Exactly an entry, or a file further down that bubbles up to its directory.
+			-- Ignored files don't bubble up: a directory holding one 'nvim.log' isn't
+			-- itself ignored.
+			if entry_path == path or status ~= "ignored" then
+				merge_status(entry_path, status)
+			end
+		elseif path == parent or vim.startswith(parent, path .. "/") then
+			-- Git reported this directory, or one containing it, as a whole: for
+			-- example '?? newdir/' while we are listing 'newdir/sub'. Everything
+			-- in here shares that status.
+			for _, entry in ipairs(entries) do
+				merge_status(entry.path, status)
+			end
+		end
+
+		i = i + 1
 	end
 
 	-- This is still a sort callback: return the entries in mini.files' normal
@@ -190,22 +331,23 @@ MiniFiles.setup({
 	},
 	content = {
 		-- mini.files calls this for each entry and hides it when it returns false.
-		-- It runs before sort(), so hidden entries are never sent to Git either.
+		-- It runs before sort(), so sort() never sees hidden entries.
 		filter = function(entry)
 			return entry.name ~= ".git"
 		end,
 
 		-- Pass the function itself; mini.files will call it with directory entries.
-		sort = sort_with_gitignore,
+		sort = sort_with_git_status,
 
 		-- mini.files calls this separately for each entry to choose its highlight.
 		highlight = function(entry)
-			if ignored[entry.path] then
-				-- 'Comment' is a Neovim highlight group, usually muted the theme.
-				return "Comment"
+			-- Look up the status sort() saved, then the highlight group for it.
+			local status = git_status[entry.path]
+			if status then
+				return status_highlight[status]
 			end
 
-			-- For every other entry, let mini.files choose its usual highlight.
+			-- Clean entries (and those outside a repository) keep mini.files' usual highlight.
 			return MiniFiles.default_highlight(entry)
 		end,
 	},
