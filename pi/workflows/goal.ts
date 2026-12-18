@@ -4,7 +4,7 @@ import type { WorkflowDefinition } from "../extensions/workflow/types.ts";
 const maxRounds = 3;
 
 export default {
-  name: "implement-check",
+  name: "goal",
   description: `Continue one implementation session with a fresh completion check each round (up to ${maxRounds}).`,
   nodes: unrollRounds(maxRounds, ({ id, previous, last }) => {
     const priorCheck = previous?.("check");
