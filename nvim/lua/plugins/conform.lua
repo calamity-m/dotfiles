@@ -11,21 +11,30 @@ conform.setup({
 		proto = { "buf" }, -- Protobuf formatter
 
 		-- Prefer project Prettier config for JS/TS, otherwise use oxfmt.
-		javascript = { "prettier", "oxfmt" },
-		javascriptreact = { "prettier", "oxfmt" },
-		typescript = { "prettier", "oxfmt" },
-		typescriptreact = { "prettier", "oxfmt" },
+		-- conform runs every formatter in a list; stop_after_first runs only the first
+		-- available one. Prettier counts as available only with a config (see below).
+		-- .mjs and .cjs files get the 'javascript' filetype, so they're covered here.
+		javascript = { "prettier", "oxfmt", stop_after_first = true },
+		javascriptreact = { "prettier", "oxfmt", stop_after_first = true },
+		typescript = { "prettier", "oxfmt", stop_after_first = true },
+		typescriptreact = { "prettier", "oxfmt", stop_after_first = true },
+		vue = { "prettier", "oxfmt", stop_after_first = true }, -- mainly script blocks
 		html = { "oxfmt" },
 		css = { "oxfmt" },
 		scss = { "oxfmt" },
 		json = { "oxfmt" },
 		jsonc = { "oxfmt" }, -- JSON with comments (tsconfig, etc.)
 		markdown = { "oxfmt" },
-		mjs = { "prettier", "oxfmt" }, -- ES modules
-		cjs = { "prettier", "oxfmt" }, -- CommonJS modules
-		vue = { "prettier", "oxfmt" }, -- mainly script blocks
 		toml = { "tombi" }, -- proper TOML formatter
 		xml = { "xmlformatter" }, -- XML formatter
+	},
+
+	formatters = {
+		prettier = {
+			-- Without a Prettier config (.prettierrc*, prettier.config.*, or a "prettier"
+			-- key in package.json), skip Prettier so stop_after_first moves on to oxfmt.
+			require_cwd = true,
+		},
 	},
 
 	default_format_opts = {
