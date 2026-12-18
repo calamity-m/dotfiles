@@ -24,6 +24,10 @@
       "rev": "00999514be020a3b5236131849c85206681cbf72",
       "src": "https://github.com/dmtrKovalenko/fff"
     },
+    "gitsigns.nvim": {
+      "rev": "af9d944f1975414b5642cc189fb80af65f04d547",
+      "src": "https://github.com/lewis6991/gitsigns.nvim"
+    },
     "mason-lspconfig.nvim": {
       "rev": "761d376b5fbe6b21f659432ffadc1205c660176c",
       "src": "https://github.com/mason-org/mason-lspconfig.nvim"

@@ -53,6 +53,7 @@ vim.pack.add({
 	{ src = "https://github.com/dmtrKovalenko/fff" },
 	{ src = "https://github.com/rachartier/tiny-inline-diagnostic.nvim" },
 	{ src = "https://github.com/MeanderingProgrammer/render-markdown.nvim" },
+	{ src = "https://github.com/lewis6991/gitsigns.nvim" },
 	-- Trial plugins
 	{ src = "https://github.com/tris203/precognition.nvim" },
 })
@@ -69,6 +70,7 @@ local plugin_modules = {
 	"plugins.lspconfig",
 	"plugins.tiny_inline_diagnostic",
 	"plugins.render_markdown",
+	"plugins.gitsigns",
 	"plugins.conform",
 	"plugins.precognition",
 	"plugins.nvim_dap",

@@ -16,6 +16,7 @@ wk.add({
 	{ "<leader>v", group = "Vim" },
 	{ "<leader>vp", group = "vim.pack" },
 	{ "<leader>g", group = "Search LSP" },
+	{ "<leader>G", group = "Git" },
 	{ "<leader>t", group = "Toggle" },
 	{ "<leader>h", group = "Help" },
 	{ "<leader>hM", group = "Mini" },
