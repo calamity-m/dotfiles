@@ -320,6 +320,109 @@ local sort_with_git_status = function(entries)
 	return MiniFiles.default_sort(entries)
 end
 
+-- LSP integration: tell language servers when files are created, renamed or moved
+
+-- Some servers update references when a file moves: vtsls rewrites imports, and
+-- rust-analyzer rewrites `mod` declarations. mini.files has this built in, but
+-- (as of December 2026) it only reports renames within one directory, not moves
+-- to another directory. It can also skip a server when more than one is running.
+-- So `lsp_timeout = 0` in the setup below turns that off, and this replaces it.
+--
+-- The protocol has two messages, and each server says which it supports:
+--   workspace/willRenameFiles  A request: the server replies with edits to apply.
+--                              (rust-analyzer uses this.)
+--   workspace/didRenameFiles   A notification: the server makes any edits itself.
+--                              (vtsls and lua_ls use this.)
+-- Strictly, 'will' is sent before the rename. mini.files only reports a rename
+-- after it happens. Servers haven't heard about it yet, so it mostly still works.
+-- The exception is jdtls (Java): it updates a file renamed within its folder, but
+-- returns nothing for a renamed package folder or a move to another package,
+-- because it can no longer find the old package. To rename a package, use
+-- <leader>cr on its name instead, which also moves the files. After moving one
+-- class, jdtls offers a code action to fix its `package` line, and
+-- <leader>ci (organize imports) fixes the files that import it.
+
+-- Each server also lists filters: the kinds of paths it wants to hear about.
+-- For example rust-analyzer only wants '**/*.rs' files and folders.
+-- `kind` is 'file' or 'folder', which is how the protocol names them.
+local matches_filters = function(filters, path, kind)
+	for _, filter in ipairs(filters or {}) do
+		local pattern = filter.pattern
+		local glob = pattern.glob
+		-- ignoreCase compares both sides in lower case.
+		if type(pattern.options) == "table" and pattern.options.ignoreCase then
+			glob, path = glob:lower(), path:lower()
+		end
+
+		-- A missing scheme or `matches` field means any.
+		local scheme_ok = filter.scheme == nil or filter.scheme == "file"
+		local kind_ok = pattern.matches == nil or pattern.matches == kind
+		-- vim.glob.to_lpeg() turns a glob into a pattern object; :match() returns
+		-- nil when the path doesn't fit it.
+		if scheme_ok and kind_ok and vim.glob.to_lpeg(glob):match(path) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Send one rename (or move) to every running server that wants it.
+local notify_rename = function(from, to)
+	-- The rename has already happened, so check the new path to see what it is.
+	local kind = vim.fn.isdirectory(to) == 1 and "folder" or "file"
+	local params = {
+		files = { { oldUri = vim.uri_from_fname(from), newUri = vim.uri_from_fname(to) } },
+	}
+
+	for _, client in ipairs(vim.lsp.get_clients()) do
+		-- vim.tbl_get() walks nested fields, returning nil if any is missing.
+		local operations = vim.tbl_get(client.server_capabilities, "workspace", "fileOperations") or {}
+
+		if operations.willRename and matches_filters(operations.willRename.filters, from, kind) then
+			-- Wait up to a second for the server's edits, then apply them. They change
+			-- buffers without saving them, as VS Code does: `:wa` writes them all.
+			local response = client:request_sync("workspace/willRenameFiles", params, 1000)
+			if response and response.result then
+				vim.lsp.util.apply_workspace_edit(response.result, client.offset_encoding)
+			end
+		end
+
+		if operations.didRename and matches_filters(operations.didRename.filters, from, kind) then
+			client:notify("workspace/didRenameFiles", params)
+		end
+	end
+end
+
+-- Tell servers about a new file or folder. gopls asks for this on .go files.
+-- Unlike a rename, the protocol expects this message after the file exists.
+local notify_create = function(path)
+	local kind = vim.fn.isdirectory(path) == 1 and "folder" or "file"
+	local params = { files = { { uri = vim.uri_from_fname(path) } } }
+
+	for _, client in ipairs(vim.lsp.get_clients()) do
+		local operations = vim.tbl_get(client.server_capabilities, "workspace", "fileOperations") or {}
+		if operations.didCreate and matches_filters(operations.didCreate.filters, path, kind) then
+			client:notify("workspace/didCreateFiles", params)
+		end
+	end
+end
+
+-- mini.files fires these after each successful action, with full paths in
+-- args.data. A rename stays in one directory; a move changes it. A create only
+-- has `to`, the new path.
+vim.api.nvim_create_autocmd("User", {
+	pattern = { "MiniFilesActionRename", "MiniFilesActionMove" },
+	callback = function(args)
+		notify_rename(args.data.from, args.data.to)
+	end,
+})
+vim.api.nvim_create_autocmd("User", {
+	pattern = "MiniFilesActionCreate",
+	callback = function(args)
+		notify_create(args.data.to)
+	end,
+})
+
 -- MiniFiles setup
 
 MiniFiles.setup({
@@ -328,6 +431,11 @@ MiniFiles.setup({
 		go_in_plus = "<CR>",
 		go_in = "",
 		show_help = "?",
+	},
+	options = {
+		-- Turn off mini.files' own LSP messages; notify_rename and notify_create above
+		-- replace them. (It also forwarded deletions, which none of the servers here use.)
+		lsp_timeout = 0,
 	},
 	content = {
 		-- mini.files calls this for each entry and hides it when it returns false.

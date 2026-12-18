@@ -55,6 +55,13 @@ vim.api.nvim_create_autocmd("FileType", {
 			cmd = cmd,
 			root_dir = root_dir,
 			settings = { java = { format = { enabled = true } } },
+			-- Neovim tells servers it doesn't send file-rename messages, but the mini.files
+			-- handler (plugins/mini/files.lua) does. jdtls only offers to update references
+			-- on a rename when the client says so. nvim-jdtls merges this into its defaults.
+			-- Renaming a .java file in mini.files then renames its class and references.
+			-- Package folder renames and moves to another package don't update; see
+			-- files.lua for what to do instead.
+			capabilities = { workspace = { fileOperations = { willRename = true } } },
 			-- Resolve at startup so packages installed after Neovim starts are picked up.
 			init_options = { bundles = bundles() },
 			on_attach = function(_, bufnr)
