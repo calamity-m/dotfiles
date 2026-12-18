@@ -42,6 +42,8 @@ require("mason-lspconfig").setup({
 
 		-- typescript
 		"vtsls",
+		"eslint",
+		"oxlint",
 
 		-- plain files
 		"helm_ls",

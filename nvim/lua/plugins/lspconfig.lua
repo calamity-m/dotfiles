@@ -96,6 +96,95 @@ vim.lsp.config("ty", {
 })
 vim.lsp.enable("ty")
 
+-- TypeScript / JavaScript
+-- vtsls reads the same settings under each language's name, so share one table.
+local ts_settings = {
+	-- Update imports when a file is renamed or moved, without asking first.
+	-- mini.files tells vtsls about both (see plugins/mini/files.lua).
+	updateImportsOnFileMove = { enabled = "always" },
+	inlayHints = {
+		-- 'literals' labels only arguments like f(true, 5), not f(user, count).
+		parameterNames = { enabled = "literals" },
+		parameterTypes = { enabled = true },
+		variableTypes = { enabled = true },
+		propertyDeclarationTypes = { enabled = true },
+		functionLikeReturnTypes = { enabled = true },
+		enumMemberValues = { enabled = true },
+	},
+}
+vim.lsp.config("vtsls", {
+	settings = {
+		typescript = ts_settings,
+		javascript = ts_settings,
+		vtsls = {
+			-- Use the project's own TypeScript from node_modules when it has one,
+			-- so the editor reports the same errors as the project's `tsc`.
+			autoUseWorkspaceTsdk = true,
+		},
+	},
+})
+vim.lsp.enable("vtsls")
+
+-- Linters. Each should attach only in projects with its own config file
+-- (eslint.config.js or .eslintrc*, and .oxlintrc.json), so neither runs uninvited.
+-- They add :LspEslintFixAll and :LspOxlintFixAll to the buffers they attach to.
+-- ESLint's lspconfig already requires a project root. oxlint's passes an empty
+-- root when it finds no config, and Neovim would start it anyway, so require one.
+vim.lsp.config("oxlint", { workspace_required = true })
+vim.lsp.enable({ "eslint", "oxlint" })
+
+-- TypeScript keymaps, set only in buffers where vtsls attaches.
+vim.api.nvim_create_autocmd("LspAttach", {
+	group = vim.api.nvim_create_augroup("typescript_keymaps", { clear = true }),
+	callback = function(event)
+		local client = vim.lsp.get_client_by_id(event.data.client_id)
+		if not client or client.name ~= "vtsls" then
+			return
+		end
+
+		-- Run the one code action of this kind and apply it, without a menu.
+		-- `only` picks the kind; the protocol requires a diagnostics list, even empty.
+		-- Kinds match by prefix, so 'source.addMissingImports' also matches vtsls'
+		-- 'source.addMissingImports.ts'.
+		local source_action = function(kind)
+			return function()
+				vim.lsp.buf.code_action({ apply = true, context = { only = { kind }, diagnostics = {} } })
+			end
+		end
+
+		-- Jump to the implementation in a library's .js/.ts source, rather than its
+		-- .d.ts type declarations. This replaces 'declaration', which tsserver lacks.
+		local go_to_source_definition = function()
+			local params = vim.lsp.util.make_position_params(0, client.offset_encoding)
+			client:request("workspace/executeCommand", {
+				command = "typescript.goToSourceDefinition",
+				arguments = { params.textDocument.uri, params.position },
+			}, function(err, locations)
+				if err then
+					vim.notify(err.message, vim.log.levels.ERROR)
+				elseif not locations or #locations == 0 then
+					vim.notify("No source definition found", vim.log.levels.INFO)
+				elseif #locations == 1 then
+					vim.lsp.util.show_document(locations[1], client.offset_encoding, { focus = true })
+				else
+					-- Several candidates (e.g. overloads): list them in the quickfix window.
+					local items = vim.lsp.util.locations_to_items(locations, client.offset_encoding)
+					vim.fn.setqflist({}, " ", { title = "Source definitions", items = items })
+					vim.cmd.copen()
+				end
+			end, event.buf)
+		end
+
+		local map = function(lhs, rhs, desc)
+			vim.keymap.set("n", lhs, rhs, { buffer = event.buf, desc = desc })
+		end
+		map("<leader>gD", go_to_source_definition, "Go to source definition")
+		map("<leader>co", source_action("source.organizeImports"), "Organize imports")
+		map("<leader>ci", source_action("source.addMissingImports"), "Add missing imports")
+		map("<leader>cu", source_action("source.removeUnusedImports"), "Remove unused imports")
+	end,
+})
+
 -- Helm
 vim.lsp.config("helm_ls", {
 	settings = {
