@@ -1,6 +1,6 @@
 ---
 name: comment-review
-description: Review the comments and committed documentation in a change, and cut what does not earn its place. Use when reviewing a change for comments or docs that restate code, cite external trackers, justify the author, or run long.
+description: Review the comments and committed documentation in a change, and cut what does not earn its place. Use when reviewing a change for comments or docs that restate code, cite external trackers, justify the author, run long, or use needlessly complex language.
 ---
 
 # Comment review
@@ -44,7 +44,27 @@ Cut anything that narrates the code. It goes stale on the next change.
 
 ### Verbosity
 
-Shorten comments that are correct but long: multi-paragraph docstrings on small helpers, hedging, closing summaries, and the same point made twice. Propose the shorter text.
+Long comments go unread, and unread comments go stale. Most comments should be one short sentence. Shorten comments that are correct but long:
+
+- Filler: "Note that", "It is worth mentioning", "Basically", "In order to"
+- Hedging: "may potentially", "should generally", "in most cases"
+- Multi-paragraph docstrings on small helpers
+- Closing summaries, and the same point made twice
+- History or examples the reader does not need to change the code safely
+
+Propose the shorter text. Cut words until removing one more would lose a fact. If a comment needs a paragraph to explain what the code does, the code is too complex. Flag the code instead of polishing the comment.
+
+### Complexity
+
+Complexity is the enemy, in comments as much as in code. A comment that sounds smart but makes the reader work is worse than no comment. It costs time, and readers rarely admit they did not follow it, so its mistakes survive. Write for a tired developer seeing the code for the first time. Rewrite these in plain words, or cut them:
+
+- Jargon and abstract nouns where plain words work: "leverages an idempotent reconciliation strategy" means "safe to run twice"
+- Buzzwords that carry no fact: "robust", "elegant", "seamless", "performant", "first-class"
+- Pattern or theory name-dropping that does not change what the reader does
+- Musing: essays on design philosophy, surveys of trade-offs, what the code "aims to embody", what it might do one day
+- Metaphors and clever phrasing that the reader has to decode
+
+If a comment needs a second read, it has failed. If you cannot say what a comment means in plain words, it probably means nothing; remove it. Keep a technical term when it is the exact name a reader would search for, such as "exponential backoff" or "two-phase commit".
 
 ## What to keep
 
@@ -68,5 +88,7 @@ Quote the comment briefly. For **Rewrite**, give the replacement text. When a re
 `[Remove] src/cache.rs:88 — Six lines arguing that a Mutex suffices "since contention is expected to be low". Nothing measures contention; raise it in code review if it matters.`
 
 `[Rewrite] lib/parse.py:15 — The docstring restates the parameters. Replace it with "Raises ValueError on a trailing delimiter."`
+
+`[Rewrite] internal/sync/apply.go:30 — "Leverages an eventually-consistent reconciliation strategy to guarantee idempotent convergence." Replace it with "Safe to run twice; the second run changes nothing."`
 
 If nothing needs cutting, say "No findings" and name the scope reviewed.
