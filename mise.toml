@@ -35,7 +35,7 @@ codex = "latest"
 fzf = "latest"
 gh = "latest"
 "github:calamity-m/peanutbutter" = "latest"
-"github:unkn0wn-root/resterm" = "latest"
+"github:unkn0wn-root/resterm" = { version = "latest", rename_exe = "resterm" }
 go = "latest"
 gradle = "latest"
 helm = "latest"
