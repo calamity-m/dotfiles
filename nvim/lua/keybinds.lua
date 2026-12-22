@@ -6,17 +6,16 @@ map("n", "<S-l>", "<cmd>bnext<CR>", { desc = "Next Buffer" })
 map("n", "<S-Tab>", "<cmd>bprevious<CR>", { desc = "Previous Buffer" })
 map("n", "<C-Tab>", "<cmd>bnext<CR>", { desc = "Next Buffer" })
 
--- Window navigation, continuing into kitty windows at the edge
+-- Ctrl stays within Neovim; Alt continues into kitty at the edge.
+map("n", "<C-h>", "<C-w>h", { desc = "Window Left" })
+map("n", "<C-j>", "<C-w>j", { desc = "Window Down" })
+map("n", "<C-k>", "<C-w>k", { desc = "Window Up" })
+map("n", "<C-l>", "<C-w>l", { desc = "Window Right" })
+map("n", "<C-Left>", "<C-w>h", { desc = "Window Left" })
+map("n", "<C-Down>", "<C-w>j", { desc = "Window Down" })
+map("n", "<C-Up>", "<C-w>k", { desc = "Window Up" })
+map("n", "<C-Right>", "<C-w>l", { desc = "Window Right" })
 local navigate = require("keybinds.kitty_navigator").navigate
-map("n", "<C-h>", function() navigate("h") end, { desc = "Window Left" })
-map("n", "<C-j>", function() navigate("j") end, { desc = "Window Down" })
-map("n", "<C-k>", function() navigate("k") end, { desc = "Window Up" })
-map("n", "<C-l>", function() navigate("l") end, { desc = "Window Right" })
-map("n", "<C-Left>", function() navigate("h") end, { desc = "Window Left" })
-map("n", "<C-Down>", function() navigate("j") end, { desc = "Window Down" })
-map("n", "<C-Up>", function() navigate("k") end, { desc = "Window Up" })
-map("n", "<C-Right>", function() navigate("l") end, { desc = "Window Right" })
--- Alt also works while typing, as it did when kitty handled it.
 local alt_modes = { "n", "x", "i", "t" }
 map(alt_modes, "<M-h>", function() navigate("h") end, { desc = "Window Left" })
 map(alt_modes, "<M-j>", function() navigate("j") end, { desc = "Window Down" })
