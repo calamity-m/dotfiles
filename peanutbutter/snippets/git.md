@@ -26,6 +26,22 @@ variables:
 
 # Git
 
+## show recent commits
+
+Pick a commit count or type your own.
+
+```bash
+git log --oneline -n <@count:[5,10,25,50]>
+```
+
+## git log with bodies
+
+Pick a commit count or type your own.
+
+```bash
+git log -n <@count:[5,10,25,50]>
+```
+
 ## git commit a conventional commit
 
 Commits with a `type(scope): subject` prefix. `type` offers a fixed suggestion list, and `scope` suggests scopes from commit history across all local branches and tags.
