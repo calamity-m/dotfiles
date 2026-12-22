@@ -61,6 +61,14 @@ This will print every single tracked file in the repository prefixed with a stat
 git ls-files -t
 ```
 
+## list all branches on a remote
+
+Queries the selected remote directly, including branches you haven't fetched.
+
+```bash
+git ls-remote --heads <@remote> | cut -f2 | sed 's#^refs/heads/##'
+```
+
 ## pull main without switching
 
 Fetches `main` from the remote into the local `main` branch while staying on your current branch.
@@ -84,6 +92,23 @@ branch="<@branch:git branch --format='%(refname:short)'>"
 
 git push "<@remote>" --delete "$branch"
 git branch -D "$branch"
+```
+
+## delete local branches fully pushed to a remote
+
+Deletes a local branch only if its same-named branch on the selected remote contains all its commits. Keeps `main`, `master`, checked-out branches, and branches with unpushed commits. Remote branches are untouched.
+
+```bash
+remote="<@remote>"
+git fetch --prune "$remote" "+refs/heads/*:refs/remotes/$remote/*" &&
+git for-each-ref --format='%(refname:strip=2)' refs/heads | while IFS= read -r branch; do
+  case "$branch" in main|master|HEAD) continue ;; esac
+  target="refs/remotes/$remote/$branch"
+  git show-ref --verify --quiet "$target" || continue
+  if git merge-base --is-ancestor "refs/heads/$branch" "$target"; then
+    git branch -D -- "$branch"
+  fi
+done
 ```
 
 ## delete local branches except main or master
