@@ -50,6 +50,7 @@ pi = "latest"
 rust = "latest"
 tree-sitter = "latest"
 uv = "latest"
+worktrunk = "latest"
 zellij = "latest"
 zoxide = "latest"
 
