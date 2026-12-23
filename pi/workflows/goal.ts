@@ -30,12 +30,13 @@ Run relevant checks. Summarize the full implementation, changed paths, check res
         instruction: {
           prompt: `Inspect the actual files against the original task. Check only whether the requested work is complete, not style or optional improvements.
 
-Start with exactly one token on its own line:
-DONE — All requested work is complete.
-REVISE — The implementor can address specific unfinished requirements.
-BLOCKED — A missing prerequisite or human decision prevents completion or verification.
+Choose DONE if all requested work is complete, REVISE if the implementor can address specific unfinished requirements, or BLOCKED only if a missing prerequisite or human decision prevents completion or verification.
 
-Briefly explain the evidence and list any remaining work.`,
+The first line must contain only DONE, REVISE or BLOCKED. No spaces, punctuation or Markdown. Put the evidence and any remaining work on subsequent lines.
+
+Example for unfinished work:
+REVISE
+The requested regression test is missing.`,
         },
       },
     ];

@@ -12,6 +12,7 @@ import {
   save,
 } from "../extensions/workflow/state.ts";
 import { hash, resolve } from "../extensions/workflow/definitions.ts";
+import goal from "../workflows/goal.ts";
 const digest = hash("demo");
 const step = () => new Promise((r) => setImmediate(r));
 function fixture(t, nodes, each = false, limit = 3, overrides = {}) {
@@ -63,6 +64,36 @@ test("sessionFrom forks the successful ancestor on every retry without adding a 
     assert.doesNotMatch(prompt, /# Dependency: build/);
   }
 });
+test("goal routes REVISE to the next approved implementation with the prior session and findings", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "wf-goal-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const graph = resolve(goal, "goal", { model: "p/m", thinking: "off", tools: [] }, [], digest);
+  const dir = join(root, create(root, graph, "TASK", root, false));
+  const approvals = [];
+  const jobs = [];
+  const runner = new Runner(dir, {
+    approve: async (nodes) => {
+      approvals.push(...nodes.map(n => n.id));
+      return "approve";
+    },
+    execute: async (job) => {
+      jobs.push(job);
+      if (job.node.id === "r1-check") return "REVISE\nAdd the missing test.";
+      if (job.node.id === "r2-check") return "DONE";
+      mkdirSync(join(job.dir, "sessions"));
+      writeFileSync(join(job.dir, "sessions", "session.jsonl"), "");
+      return "Implemented";
+    },
+  });
+  runner.start();
+  await runner.done;
+  assert.equal(runner.s.status, "succeeded");
+  assert.deepEqual(approvals, ["r1-implement", "r2-implement"]);
+  assert.deepEqual(jobs.map(j => j.node.id), ["r1-implement", "r1-check", "r2-implement", "r2-check"]);
+  assert.equal(jobs[2].forkSession, join(jobs[0].dir, "sessions", "session.jsonl"));
+  assert.match(jobs[2].prompt, /# Dependency: r1-check\nREVISE\nAdd the missing test\./);
+});
+
 test("a failed review verdict blocks downstream work until a passing retry", async (t) => {
   const dir = fixture(t, [["gate"], ["review", "gate"]], false, 1, { gate: { requiredFirstLine: "PASS" } });
   const calls = [];
