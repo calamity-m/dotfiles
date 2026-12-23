@@ -131,6 +131,7 @@ test("a malformed verdict is retryable without redoing implementation or review"
   assert.equal(s.status, "blocked");
   assert.equal(s.nodes["r1-judge"].status, "failed");
   assert.equal(s.nodes["r1-judge"].verdict, undefined);
+  assert.match(s.nodes["r1-judge"].attempts[0].error, /got "DONE "/);
   assert.equal(s.nodes["r2-implement"].status, "pending");
   assert.match(readFileSync(join(f.dir, "r1-judge/attempt-1/output.md"), "utf8"), /Not an exact token/);
   await run(f.dir, f.ports, "r1-judge");

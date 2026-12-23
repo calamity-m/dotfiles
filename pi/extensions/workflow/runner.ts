@@ -346,7 +346,7 @@ export class Runner {
         }
         if (n.verdicts) {
           check(Object.hasOwn(n.verdicts, firstLine),
-            `Expected verdict ${Object.keys(n.verdicts).join(", ")}; see ${join(dir, "output.md")}`);
+            `Expected verdict ${Object.keys(n.verdicts).join(", ")}; got ${JSON.stringify(firstLine.slice(0, 100))}; see ${join(dir, "output.md")}`);
         }
         const exportedCwd = handoff?.cwd;
         if (handoff) checkDirectory(exportedCwd, `${n.id} callback cwd`);
