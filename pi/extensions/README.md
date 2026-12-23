@@ -9,6 +9,13 @@ these extensions available in every project. Run `/reload` after changes.
   Hidden by default, it remembers your choice across sessions, reloads and
   restarts via `session-sidebar.enabled` in Pi's agent directory. Below 108
   columns it hides temporarily without changing your preference.
+- `session-name.ts`: run `/session-name-model` to pick a model, or pass
+  `provider/model-id` directly. Choosing a model enables automatic naming;
+  `/session-name-model off` disables it. Changes take effect immediately and
+  persist in `~/.pi/agent/session-name.json`. On the fifth assistant
+  turn (including tool calls) of an unnamed branch, Pi sends up to 6,000
+  characters of user and assistant text to that model for a title. This is a
+  separate, potentially billable request. Disabled by default.
 - `session-resets.ts`: `/clear` and `/clean` start a new session, like `/new`.
 - `claude-skill-compatibility.ts`: loads `.claude/skills/` from Pi's working
   directory in trusted projects, at startup and on `/reload`.
